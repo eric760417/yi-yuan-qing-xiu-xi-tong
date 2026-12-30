@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#1a1a18">
-<meta name="description" content="醫院請修系統公版 v1.2.0（unslop 改版「派工票根・值班檯」）：5 入口導覽、快速／掃碼／緊急報修、派工、預防保養、備品庫存與報表，資料存放在使用者自己的瀏覽器，不同裝置不同步。">
+<meta name="description" content="醫院請修系統公版 v1.3.0：5 入口導覽、快速／掃碼／緊急報修、派工、預防保養、備品庫存與報表；Supabase／Firebase／Appwrite 三雲加密即時同步、ntfy／Webhook／Telegram 即時推播與裝置提醒、AI 估價（免 Key 試算＋自備 Key 精修）。起始空白、不內建公開同步專案與 API Key。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='0' fill='%231a1a18'/%3E%3Cpath d='M42 22h16v20h20v16H58v20H42V58H22V42h20z' fill='white'/%3E%3C/svg%3E">
-<title>醫院請修系統（公版）v1.2.0</title>
+<title>醫院請修系統（公版）v1.3.0</title>
 <style>
 :root{--bg:#eef4f5;--card:#fff;--ink:#17323a;--mut:#5c737c;--line:#d7e4e7;--pri:#0e7c86;--pri-d:#0a5f67;--pri-soft:#e2f2f3;--ok:#1c8a4d;--warn:#c77d0a;--bad:#cf3a3a;--bad-soft:#fdecec;--warn-soft:#fdf3e0;--ok-soft:#e6f5ec;--shadow:0 2px 10px rgba(14,60,70,.08);--r:14px}
 @media(prefers-color-scheme:dark){:root{--bg:#0d181c;--card:#16262c;--ink:#e6f1f4;--mut:#9db6be;--line:#2a4149;--pri:#2bb3bf;--pri-d:#7fd6de;--pri-soft:#17393f;--ok-soft:#14301f;--warn-soft:#38290f;--bad-soft:#3a1a1a;--shadow:none}}
@@ -272,6 +272,7 @@ label{color:var(--mut)}
  .bottomnav .center .fab{width:56px;height:56px;margin:-22px auto 2px;background:var(--card);color:var(--stamp);border:2px solid var(--stamp);transform:rotate(-2deg)}
  .bottomnav .bdg{background:var(--stamp);color:#fff}
 }
+.syncsetup{white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:12px;max-height:220px;overflow:auto}
 </style>
 </head>
 <body>
@@ -289,7 +290,7 @@ label{color:var(--mut)}
 <script>
 "use strict";
 var EMBEDDED_SEED = /*__SEED__*/null;
-var APP_VERSION="v1.2.0";
+var APP_VERSION="v1.3.0";
 var LS_KEY="hospital-repair-public-v1", LS_SESSION="hospital-repair-public-session", LS_AIKEY="hospital-repair-public-aikey", LS_DRAFT="hospital-repair-public-draft-";
 var store=(function(){var mem={};try{localStorage.setItem("__t","1");localStorage.removeItem("__t");return localStorage}catch(e){
  return{getItem:function(k){return k in mem?mem[k]:null},setItem:function(k,v){mem[k]=String(v)},removeItem:function(k){delete mem[k]}}}})();
@@ -306,7 +307,7 @@ function fmtD(ts){if(!ts)return"—";var d=new Date(ts);return d.getFullYear()+"
 function money(n){return "NT$ "+Math.round(n||0).toLocaleString()}
 function defaultDB(){var depts=[];DEPT_SEED.forEach(function(g){g[1].forEach(function(n){depts.push({id:uid(),group:g[0],name:n,active:true})})});
  var faults=FAULT_SEED.map(function(f){return{id:uid(),name:f[0],group:f[1],tags:f[2].map(function(t){return{label:t[0],urgent:!!t[1]}})}});
- return {v:1,settings:{hospital:"",slaUrgentH:4,slaNormalH:48,locCats:LOC_CATS.slice()},
+ return {v:1,updatedAt:Date.now(),settings:{hospital:"",slaUrgentH:4,slaNormalH:48,locCats:LOC_CATS.slice(),laborRateLow:600,laborRateHigh:900},
  accounts:[],applications:[],tickets:[],maintPlans:[],maintRecords:[],parts:[],stockMoves:[],outsource:[],notices:[],audit:[],
  departments:depts,faultTypes:faults,seq:1};}
 var DB=null;
@@ -323,14 +324,22 @@ function sanitizeDB(db){if(!db||typeof db!=="object")return db;
    if((k==="photos"||k==="completionPhotos")&&Array.isArray(v)){o[k]=v.filter(function(x){return typeof x==="string"&&imgRe.test(x)});return}
    if(["id","assigneeId","reporterId","ticketId","toUser"].indexOf(k)>=0&&typeof v==="string"){o[k]=safeId(v);return}
    walk(v)})};
- walk(db);return db}
+  walk(db);
+  var dft=defaultDB();db.settings=Object.assign({},dft.settings,db.settings||{});
+  ["accounts","applications","tickets","maintPlans","maintRecords","parts","stockMoves","outsource","notices","audit","departments","faultTypes"].forEach(function(k){if(!Array.isArray(db[k]))db[k]=dft[k]||[]});
+  if(!db.seq)db.seq=1;if(!db.updatedAt)db.updatedAt=Date.now();
+  return db}
 function loadDB(){try{var raw=store.getItem(LS_KEY);if(raw){DB=sanitizeDB(JSON.parse(raw));return}}catch(e){}
  if(EMBEDDED_SEED){DB=sanitizeDB(EMBEDDED_SEED);saveDB();return} DB=defaultDB();saveDB();}
-function saveDB(){try{store.setItem(LS_KEY,JSON.stringify(DB))}catch(e){toast("瀏覽器儲存空間不足，照片可能過多。請匯出備份後清理舊工單照片。")}}
+function saveDB(opts){opts=opts||{};if(!opts.fromSync&&DB)DB.updatedAt=Date.now();
+ try{store.setItem(LS_KEY,JSON.stringify(DB))}catch(e){toast("瀏覽器儲存空間不足，照片可能過多。請匯出備份後清理舊工單照片。")}
+ if(!opts.fromSync&&typeof scheduleSyncUpload==="function")scheduleSyncUpload()}
 function me(){var id=store.getItem(LS_SESSION);if(!id)return null;var a=DB.accounts.filter(function(x){return x.id===id&&x.active})[0];return a||null}
 function toast(msg){var r=document.getElementById("toast-root");r.innerHTML='<div class="toast">'+esc(msg)+"</div>";setTimeout(function(){r.innerHTML=""},3400)}
 function audit(action,detail){var m=me();DB.audit.unshift({id:uid(),at:Date.now(),user:m?m.name+"（"+m.username+"）":"未登入",action:action,detail:detail||""});DB.audit=DB.audit.slice(0,500)}
-function notify(toUser,toRole,title,body,ticketId){DB.notices.unshift({id:uid(),at:Date.now(),toUser:toUser||"",toRole:toRole||"",title:title,body:body||"",ticketId:ticketId||"",readBy:[]});DB.notices=DB.notices.slice(0,300)}
+function notify(toUser,toRole,title,body,ticketId){var n={id:uid(),at:Date.now(),toUser:toUser||"",toRole:toRole||"",title:title,body:body||"",ticketId:ticketId||"",readBy:[]};
+ DB.notices.unshift(n);DB.notices=DB.notices.slice(0,300);
+ if(typeof queueExternalPush==="function")queueExternalPush(n)}
 function myNotices(){var m=me();if(!m)return[];return DB.notices.filter(function(n){return n.toUser===m.id||n.toRole===m.role||(m.role==="admin"&&n.toRole==="supervisor")})}
 function unreadCount(){var m=me();return myNotices().filter(function(n){return n.readBy.indexOf(m.id)<0}).length}
 async function hashPw(username,pw){var s="hrp:"+username.toLowerCase()+":"+pw;
@@ -357,7 +366,7 @@ function toCSV(rows){return "\ufeff"+rows.map(function(r){return r.map(csvCell).
 <script>
 var state={view:"dashboard",ticketId:null,authTab:"login",draftRestored:false,filter:{q:"",status:"",dept:"",pri:"",overdue:false,urgent:false}};
 var F=null; // repair form draft
-function newDraft(){return{dept:(me()&&me().dept)||"",locCat:"病房區",location:"",equipment:"",faultType:DB.faultTypes[0]?DB.faultTypes[0].name:"",tags:[],desc:"",priority:"一般",urgentOk:false,photos:[],phone:""}}
+function newDraft(){return{dept:(me()&&me().dept)||"",locCat:"病房區",location:"",equipment:"",faultType:DB.faultTypes[0]?DB.faultTypes[0].name:"",tags:[],desc:"",priority:"一般",urgentOk:false,photos:[],phone:"",estimate:null}}
 function go(view){if(state.view==="repair"&&F){syncDraft();saveRepairDraft()}if(view==="accept")state.filter.status="待驗收";else if(view==="tickets"&&state.view==="accept")state.filter.status="";
  state.view=view;state.ticketId=null;stopScan();render();window.scrollTo(0,0)}
 function goSection(group){var sec=navSections(me()).filter(function(x){return x.group===group})[0];if(!sec)return;go(sec.items[0].view)}
@@ -407,9 +416,9 @@ function render(){var m=me();var app=document.getElementById("app");
    return '<button class="navsec'+(activeSection===sec.group?" on":"")+'" aria-current="'+(activeSection===sec.group?"page":"false")+'" onclick="goSection(\''+sec.group+'\')">'+sec.icon+"<span>"+sec.group+"</span>"+(sec.badge?'<span class="bdg">'+sec.badge+"</span>":"")+"</button>"+subs}).join("");
  var subtabs=subItems.length>1?'<div class="subtabs" role="tablist" aria-label="'+activeSection+'次分頁">'+subItems.map(function(i){
    return '<button role="tab" aria-selected="'+(state.view===i.view)+'" class="'+(state.view===i.view?"on":"")+'" onclick="go(\''+i.view+'\')">'+i.label+(i.badge?'<span class="bdg">'+i.badge+"</span>":"")+"</button>"}).join("")+"</div>":"";
- app.innerHTML='<div class="layout"><aside class="side"><div class="brand"><span class="stamp" aria-hidden="true">請修</span><div><b>醫院請修系統</b><span>公版 '+APP_VERSION+' · 本機資料</span></div></div>'
+ app.innerHTML='<div class="layout"><aside class="side"><div class="brand"><span class="stamp" aria-hidden="true">請修</span><div><b>醫院請修系統</b><span>公版 '+APP_VERSION+' · 三雲同步／推播／AI估價</span></div></div>'
   +'<nav aria-label="主選單（五大入口）">'+side+"</nav>"
-  +'<div class="sidefoot"><b>'+esc(m.name)+'</b><div class="mut">'+ROLES[m.role]+(m.dept?" · "+esc(m.dept):"")+'<br>資料只存本機瀏覽器，不同裝置不同步</div>'
+  +'<div class="sidefoot"><b>'+esc(m.name)+'</b><div class="mut">'+ROLES[m.role]+(m.dept?" · "+esc(m.dept):"")+'<br><span data-sync-status>'+esc(syncStatusText())+'</span></div>'
   +'<button class="btn ghost sm" style="margin-top:8px;color:#fff;border-color:rgba(255,255,255,.4)" onclick="logout()">登出</button></div></aside>'
   +'<main class="main"><header class="topbar"><div class="who-mobile"><b>'+esc(m.name)+'</b><span>'+ROLES[m.role]+(m.dept?" · "+esc(m.dept):"")+'</span></div>'
   +'<div class="crumb">'+esc(DB.settings.hospital||"醫院請修系統")+' <span>／ '+activeSection+"／"+cur.label+"</span></div>"
@@ -438,8 +447,9 @@ function logout(){store.removeItem(LS_SESSION);state.view="dashboard";state.tick
 
 /* ---------- Auth ---------- */
 function authView(){var first=DB.accounts.length===0;
- var head='<div class="authwrap"><div class="brand" style="justify-content:center"><span class="stamp" aria-hidden="true">請修</span><div><b style="font-size:20px">醫院請修系統（公版） '+APP_VERSION+'</b><span>起始空白 · 資料只存這台裝置的瀏覽器，不同裝置不同步</span></div></div>';
- if(first)return head+'<div class="card"><h2>首次使用：建立管理員帳號</h2><p class="mut">這是公版系統，起始空白、沒有任何既有帳號或工單。帳號只存在本機瀏覽器，非雲端帳號，不同裝置不互通；請定期在「設定與備份」匯出 JSON 備份。</p>'
+ var head='<div class="authwrap"><div class="brand" style="justify-content:center"><span class="stamp" aria-hidden="true">請修</span><div><b style="font-size:20px">醫院請修系統（公版） '+APP_VERSION+'</b><span>起始空白 · 可設定三雲即時同步（自填專案、加密上傳）</span></div></div>';
+ if(first)return head+'<div class="card"><h2>首次使用：建立管理員帳號</h2><p class="mut">這是公版系統，起始空白、沒有任何既有帳號或工單。先建立管理員，再到「管理 → 設定與備份」設定 Supabase／Firebase／Appwrite 即時同步與推播；其他裝置填同一組雲端設定與同步密碼即可下載帳號工單登入。未設定同步時資料只存本機，請定期匯出 JSON 備份。</p>'
+   +'<p class="mut" data-sync-status>'+esc(syncStatusText())+'</p><button class="btn sec" style="width:100%;margin-bottom:12px" onclick="openSyncModal()">已在其他裝置設定同步？在此填雲端設定下載資料</button>'
   +'<label>姓名</label><input id="a-name" autocomplete="name"><label>帳號</label><input id="a-user" autocomplete="username">'
   +'<label>電子郵件</label><input id="a-email" type="email" autocomplete="email"><label>所屬科室（範例清冊，可之後修改）</label><select id="a-dept">'+deptOptions("")+'</select>'
   +'<label>密碼（至少 8 字元）</label><input id="a-pw" type="password" autocomplete="new-password">'
@@ -448,7 +458,8 @@ function authView(){var first=DB.accounts.length===0;
  var body=tab==="login"
   ?'<label>帳號</label><input id="l-user" autocomplete="username"><label>密碼</label><input id="l-pw" type="password" autocomplete="current-password" onkeydown="if(event.key===\'Enter\')doLogin()">'
    +'<button class="btn" style="width:100%;margin-top:16px;padding:13px" onclick="doLogin()">登入</button>'
-   +'<p class="mut" style="margin-top:12px">本機帳號，非雲端／非 LINE 登入；不同裝置資料不互通。忘記管理員密碼時，可用備份 JSON 匯入還原，或清除瀏覽器資料重新開始（資料將消失）。</p>'
+   +'<p class="mut" style="margin-top:12px">帳號資料存本機，啟用即時同步後會以同步密碼加密同步到自填的雲端專案，其他裝置下載後可用同一帳號登入（非 LINE／SSO 登入）。忘記管理員密碼時，可用備份 JSON 匯入還原。</p>'
+   +'<p class="mut" data-sync-status>'+esc(syncStatusText())+'</p><button class="btn sec" style="width:100%" onclick="openSyncModal()">即時同步設定（Supabase／Firebase／Appwrite）</button>'
   :'<label>姓名 *</label><input id="p-name"><label>申請帳號 *</label><input id="p-user"><label>電子郵件 *（供管理員聯繫核對，系統不寄信）</label><input id="p-email" type="email">'
    +'<label>所屬科室 *</label><select id="p-dept">'+deptOptions("")+'</select>'
    +'<label>申請角色 *（管理員不可申請）</label><select id="p-role"><option value="reporter">報修人</option><option value="technician">維修人員</option><option value="warehouse">庫管</option><option value="supervisor">主管簽核</option></select>'
@@ -520,20 +531,21 @@ function vDashboard(){var m=me();var ts=visibleTickets();var open=ts.filter(func
     ?rows.map(function(r){return '<button class="todorow" onclick="'+r.act+'" aria-label="'+r.label+" "+r.count+' 件，前往處理"><span class="cnt'+(r.danger?" danger":"")+'">'+r.count+'</span><span style="flex:1;min-width:0"><b>'+r.label+'</b><br><span class="mut">'+r.hint+'</span></span><span aria-hidden="true">›</span></button>'}).join("")
      +myTodo.slice(0,3).map(ticketItem).join("")
     :'<p class="mut">今天沒有待處理事項。需要維修時，點「新增報修」或手機底部中央「報修」。</p>')
-  +(DB.tickets.length===0?'<p class="mut" style="margin-top:12px">目前尚無工單（起始空白，不含任何既有帳號或工單）。科室清冊（5 組 52 項範例）與故障類型範本已預載，可在「管理 → 基本資料維護」改成貴院自己的清冊；人員帳號由管理員在「帳號管理／審核」建立，或由同仁在登入頁申請。資料只存本機瀏覽器，不同裝置不同步，請定期匯出 JSON 備份。</p>':"")
+  +(DB.tickets.length===0?'<p class="mut" style="margin-top:12px">目前尚無工單（起始空白，不含任何既有帳號或工單）。科室清冊（5 組 52 項範例）與故障類型範本已預載，可在「管理 → 基本資料維護」改成貴院自己的清冊；人員帳號由管理員在「帳號管理／審核」建立，或由同仁在登入頁申請。未啟用即時同步時資料只存本機；請到「管理 → 設定與備份」設定三雲同步與推播，並定期匯出 JSON 備份。</p>':"")
   +'</div>';
  var quick='<div class="card"><h2>快速動作</h2><div class="entrygrid">'
   +'<button class="entrybtn" onclick="go(\'repair\')"><span class="ic">🔧</span><b>快速報修</b><span>矩陣／常見快捷帶入</span></button>'
   +'<button class="entrybtn" onclick="go(\'repair\');setTimeout(function(){repairEntry(\'scan\')},60)"><span class="ic">📷</span><b>掃碼報修</b><span>相機或上傳 QR 圖片</span></button>'
   +'<button class="entrybtn urgent" onclick="go(\'repair\');setTimeout(function(){repairEntry(\'urgent\')},60)"><span class="ic">🚨</span><b>緊急報修</b><span>影響病人安全立即處理</span></button>'
   +'</div></div>';
- return banner+kpis+todo+quick
+ return '<div class="card" style="margin-bottom:14px"><b>即時同步</b> <span class="mut" data-sync-status>'+esc(syncStatusText())+'</span> <button class="btn sm sec" onclick="go(\'settings\')">同步／推播設定</button></div>'+banner+kpis+todo+quick
   +'<div class="card"><h2>優先處理（逾期置頂）</h2>'
   +(recent.length?recent.map(ticketItem).join(""):'<p class="mut">目前沒有未結案工單。</p>')+"</div>"}
 function ticketItem(t){var ph=t.photos&&t.photos.length;
  return '<button class="titem" onclick="openTicket(\''+t.id+'\')">'+(ph?'<span class="photowrap"><img class="thumb" src="'+esc(t.photos[0])+'" alt="現場照片"><span class="cnt">'+t.photos.length+' 張</span></span>':'<span class="nophoto">未附<br>照片</span>')
   +'<span style="flex:1;min-width:0"><b>'+esc(t.title)+'</b> '+(t.priority==="急件"?'<span class="tag bad">急件</span> ':"")+statusTag(t.status)+" "+slaText(t)
-  +'<br><span class="mut">'+esc(t.code)+" · "+esc(t.dept)+" · "+esc(t.location||t.locCat)+(t.equipment?" · "+esc(t.equipment):"")+"<br>報修 "+fmt(t.createdAt)+" · "+esc(t.reporterName)+(t.assigneeId?" · 承辦 "+esc(acctName(t.assigneeId)):" · 未派單")+"</span></span></button>"}
+  +(t.aiEstimate?' <span class="tag grey">AI估價 '+money(t.aiEstimate.totalLow)+'～'+money(t.aiEstimate.totalHigh)+'</span>':"")
+   +'<br><span class="mut">'+esc(t.code)+" · "+esc(t.dept)+" · "+esc(t.location||t.locCat)+(t.equipment?" · "+esc(t.equipment):"")+"<br>報修 "+fmt(t.createdAt)+" · "+esc(t.reporterName)+(t.assigneeId?" · 承辦 "+esc(acctName(t.assigneeId)):" · 未派單")+"</span></span></button>"}
 function openTicket(id){state.ticketId=id;render();var d=document.querySelector(".drawer");if(d)d.scrollTop=0}
 
 /* ---------- Repair ---------- */
@@ -560,6 +572,8 @@ function vRepair(){if(!F){var restored=loadRepairDraft();F=restored||newDraft();
   +'<p class="steptitle">步驟 2・現場照片與描述</p>'
   +photoCard("F")
   +'<label>故障描述 *</label><textarea id="f-desc" oninput="F.desc=this.value" placeholder="描述狀況、影響範圍、已嘗試的處置">'+esc(F.desc)+'</textarea>'
+  +'<div class="row" style="margin-top:10px"><button type="button" class="btn sec" onclick="estimateForForm()">🧮 AI 估價（免 Key 試算）</button><span class="mut">依故障類型／標籤／備品庫存／歷史成本試算品項、工時與總價區間；未按也會在送出時自動試算並存入工單。估算非報價。</span></div>'
+  +'<div id="f-estimate">'+estimateHtml(F.estimate)+'</div>'
   +'<p class="steptitle">步驟 3・報修單位與送出</p>'
   +'<label>報修單位（科室）*</label><select id="f-dept" onchange="F.dept=this.value">'+deptOptions(F.dept)+'</select>'
   +'<label>聯絡電話／分機</label><input id="f-phone" value="'+esc(F.phone)+'" oninput="F.phone=this.value">'
@@ -668,6 +682,7 @@ function confirmSubmit(){syncDraft();
  if(F.priority==="急件"&&!F.urgentOk)return toast("緊急報修須勾選「急件確認」才可送出");
  openModal("<h2>送出前確認</h2><p>"+esc(F.dept)+" · "+esc(F.locCat)+" · "+esc(F.location)+(F.equipment?"<br>設備："+esc(F.equipment):"")
   +"<br>"+esc(F.faultType)+(F.tags.length?"（"+esc(F.tags.join("、"))+"）":"")+" · <b>"+F.priority+"</b><br>"+esc(F.desc)+"</p>"
+  +(F.estimate?estimateHtml(F.estimate):'<p class="mut">送出後將自動 AI 估價（免 Key 試算）並存入工單。</p>')
   +(F.photos.length?'<div class="photo-grid">'+F.photos.map(function(p){return '<figure><img src="'+esc(p)+'" alt="現場照片"></figure>'}).join("")+"</div>"
     :'<div class="alert warn">⚠️ <b>未附現場照片</b>'+(F.priority==="急件"?"（急件更需要照片協助判讀）":"")+'。建議返回補拍全景與近照，或仍直接送出。</div>')
   +'<div class="row" style="margin-top:16px"><button class="btn" onclick="submitTicket()">確認送出</button><button class="btn ghost" onclick="closeModal()">返回修改</button></div>')}
@@ -686,10 +701,11 @@ function submitTicket(){var m=me();var ft=DB.faultTypes.filter(function(f){retur
   assigneeId:assignee?assignee.id:"",status:assignee?"已派單":"待派單",
   createdAt:Date.now(),slaDue:Date.now()+(F.priority==="急件"?DB.settings.slaUrgentH:DB.settings.slaNormalH)*3600000,
   acceptedAt:0,arrivedAt:0,completedAt:0,closedAt:0,costParts:0,laborCost:0,partsUsed:[],completionPhotos:[],verifyNote:"",
-  history:[{at:Date.now(),who:m.name,text:"建立報修"+(F.priority==="急件"?"（急件，已確認）":"")+(assignee?"，自動派單給 "+assignee.name:"，待人工派單")}]};
+  aiEstimate:F.estimate||estimateRepair({faultType:F.faultType,tags:F.tags,equipment:F.equipment,desc:F.desc,priority:F.priority}),
+   history:[{at:Date.now(),who:m.name,text:"建立報修"+(F.priority==="急件"?"（急件，已確認）":"")+(assignee?"，自動派單給 "+assignee.name:"，待人工派單")}]};
  DB.tickets.unshift(t);
  if(assignee)notify(assignee.id,"","新派單 "+t.code,t.title+"（"+t.dept+" "+t.location+"）",t.id);
- notify("","supervisor","新報修 "+t.code,t.title+(assignee?"":"（待派單）"),t.id);
+ notify("","supervisor","新報修 "+t.code,t.title+(assignee?"":"（待派單）")+"・AI估價 "+money(t.aiEstimate.totalLow)+"～"+money(t.aiEstimate.totalHigh),t.id);
  audit("建立報修",t.code+" "+t.title);saveDB();clearRepairDraft();F=newDraft();closeModal();toast("報修已送出："+t.code+(assignee?"，已派單給 "+assignee.name:"，待派單"));openTicket(t.id)}
 
 /* ---------- Tickets ---------- */
@@ -761,6 +777,11 @@ function vTicket(){var t=getTicket();if(!t||!canSeeTicket(t))return '<div class=
   +"</table>"
   +(actions?'<div class="row no-print" style="margin-top:14px">'+actions+"</div>":"")
   +"</div>"
+  +'<div class="card"><h2>🧮 AI 估價</h2>'
+  +(t.aiEstimate?estimateHtml(t.aiEstimate):'<p class="mut">尚無估價。免 Key 試算依故障類型／標籤／備品庫存／同類歷史成本估算品項、工時與總價區間。</p>')
+  +'<div class="row no-print" style="margin-top:10px"><button class="btn sec" onclick="estimateForTicket()">'+(t.aiEstimate?"重新試算（免 Key）":"AI 估價（免 Key 試算）")+'</button>'
+  +(aiCfg().key?'<button class="btn sec" onclick="refineEstimateTicket()">用我的 Key AI 精修</button>':'<span class="mut">填自己的 API Key（設定與備份）後可 AI 精修，費用自付。</span>')
+  +"</div></div>"
   +'<div class="card"><h2>📸 現場與處理照片（'+allPhotos.length+' 張）</h2>'
   +(allPhotos.length?'<div class="photo-grid">'+allPhotos.map(function(x){return '<figure><img src="'+esc(x.p)+'" alt="'+x.k+'照片" onclick="lightboxSrc(this.src)"><figcaption class="small mut">'+x.k+"照片</figcaption></figure>"}).join("")+"</div>"
     :'<div class="alert warn">此工單未附照片。</div>')
@@ -894,7 +915,8 @@ function doMaintExec(id,toTicket){var p=DB.maintPlans.filter(function(x){return 
    reporterId:m.id,reporterName:m.name,phone:"",group:"",assigneeId:assignee?assignee.id:"",
    status:assignee?"已派單":"待派單",createdAt:Date.now(),slaDue:Date.now()+DB.settings.slaNormalH*3600000,
    acceptedAt:0,arrivedAt:0,completedAt:0,closedAt:0,costParts:0,laborCost:0,partsUsed:[],completionPhotos:[],verifyNote:"",
-   history:[{at:Date.now(),who:m.name,text:"由預防保養異常轉報修"}]};
+    aiEstimate:estimateRepair({faultType:"其他",tags:[],equipment:p.equipment,desc:rec.note,priority:"一般"}),
+    history:[{at:Date.now(),who:m.name,text:"由預防保養異常轉報修"}]};
   DB.tickets.unshift(t);rec.ticketCode=t.code;
   if(assignee)notify(assignee.id,"","保養異常派單 "+t.code,t.title,t.id);
   notify("","supervisor","保養異常轉報修 "+t.code,t.title,t.id)}
@@ -1012,7 +1034,7 @@ function summaryCSV(){var r=reportData();
 
 /* ---------- Notices ---------- */
 function vNotices(){var list=myNotices();var m=me();
- return '<div class="card"><h2>站內通知</h2><p class="mut">外部推播（LINE／簡訊）未串接；需要通知同仁時，可複製下方草稿自行傳送，系統不會自動發送。</p>'
+ return '<div class="card"><h2>站內通知</h2><p class="mut">即時推播（ntfy／Webhook／Telegram）與裝置提醒在「管理 → 設定與備份」設定，通知產生時自動推播；LINE／簡訊／Email 未串接，也可複製下方草稿自行傳送。</p>'
  +(list.length?list.map(function(n){var unread=n.readBy.indexOf(m.id)<0;
    return '<div class="alert '+(unread?"info":"")+'" style="'+(unread?"":"background:var(--bg)")+'"><b>'+esc(n.title)+"</b> "+(unread?'<span class="tag">未讀</span>':"")
    +'<br>'+esc(n.body)+'<br><span class="mut">'+fmt(n.at)+'</span> <span class="row" style="display:inline-flex;margin-left:8px">'
@@ -1046,11 +1068,15 @@ function vBasic(){var m=me();var canEdit=m.role==="admin"||m.role==="supervisor"
   +'<div class="grid g2"><div><label>急件 SLA（小時）</label><input id="bs-sla-u" type="number" min="1" value="'+DB.settings.slaUrgentH+'" '+(canEdit?"":"disabled")+'></div>'
   +'<div><label>一般 SLA（小時）</label><input id="bs-sla-n" type="number" min="1" value="'+DB.settings.slaNormalH+'" '+(canEdit?"":"disabled")+'></div></div>'
   +'<label>地點分類（逗號分隔）</label><input id="bs-loccats" value="'+esc(DB.settings.locCats.join("，"))+'" '+(canEdit?"":"disabled")+">"
+  +'<div class="grid g2"><div><label>AI 估價工資率下限（元／時）</label><input id="bs-labor-low" type="number" min="0" value="'+(DB.settings.laborRateLow||600)+'" '+(canEdit?"":"disabled")+'></div>'
+  +'<div><label>AI 估價工資率上限（元／時）</label><input id="bs-labor-high" type="number" min="0" value="'+(DB.settings.laborRateHigh||900)+'" '+(canEdit?"":"disabled")+'></div></div>'
   +(canEdit?'<button class="btn" style="margin-top:14px" onclick="saveBasicSettings()">儲存設定</button>':"")
   +'<h3>我的帳號</h3><p class="small">'+esc(m.name)+"（"+esc(m.username)+"）· "+ROLES[m.role]+" · "+esc(m.dept||"")+(m.email?" · "+esc(m.email):"")+'</p><button class="btn sec" onclick="changePwModal(false)">變更密碼</button></div>'}
 function saveBasicSettings(){DB.settings.hospital=val("bs-hospital");
  DB.settings.slaUrgentH=Math.max(1,Number(val("bs-sla-u"))||4);
  DB.settings.slaNormalH=Math.max(1,Number(val("bs-sla-n"))||48);
+ DB.settings.laborRateLow=Math.max(0,Number(val("bs-labor-low"))||600);
+ DB.settings.laborRateHigh=Math.max(DB.settings.laborRateLow,Number(val("bs-labor-high"))||900);
  var cats=val("bs-loccats").split(/[，,]/).map(function(s){return s.trim()}).filter(Boolean);
  if(cats.length)DB.settings.locCats=cats;
  audit("系統設定","");saveDB();render();toast("設定已儲存")}
@@ -1102,7 +1128,7 @@ function vAccounts(){var m=me();if(m.role!=="admin")return '<div class="card"><p
   +(a.id!==m.id?'<button class="btn sm ghost" onclick="toggleActive(\''+a.id+'\')">'+(a.active?"停用":"啟用")+"</button>":"")+"</div></td></tr>"}).join("");
  var logs=DB.audit.slice(0,30).map(function(l){return "<tr><td>"+fmt(l.at)+"</td><td>"+esc(l.user)+"</td><td>"+esc(l.action)+"</td><td>"+esc(l.detail)+"</td></tr>"}).join("");
  return '<div class="card"><h2>帳號申請審核</h2>'+appHtml+"</div>"
-  +'<div class="card"><h2>帳號管理（五級權限）</h2><p class="mut">本機帳號由管理員建立發放，不開放公開註冊、非 LINE／SSO 登入；密碼以雜湊儲存，初始密碼首次登入強制變更，停用後立即無法登入。</p>'
+  +'<div class="card"><h2>帳號管理（五級權限）</h2><p class="mut">帳號由管理員建立發放，不開放公開註冊、非 LINE／SSO 登入；密碼以雜湊儲存，初始密碼首次登入強制變更，停用後立即無法登入。啟用即時同步後帳號會加密同步到自填雲端，其他裝置下載後可用同一帳號登入。</p>'
   +'<button class="btn" onclick="accountModal()">＋ 建立帳號</button>'
   +'<div style="overflow-x:auto"><table class="list"><tr><th>姓名／帳號</th><th>角色</th><th>科室／組別</th><th>電子郵件</th><th>狀態</th><th>動作</th></tr>'+rows+"</table></div>"
   +'<h3>權限矩陣</h3><table class="list"><tr><th>角色</th><th>可見範圍與功能</th></tr>'
@@ -1165,24 +1191,26 @@ function doReject(id){var reason=val("rj-reason");if(!reason)return toast("退�
 /* ---------- Settings: backup / export / PWA / AI ---------- */
 function aiCfg(){try{return JSON.parse(store.getItem(LS_AIKEY)||"{}")}catch(e){return{}}}
 function vSettings(){var cfg=aiCfg();var open=DB.tickets.filter(function(t){return t.status!=="已結案"});
- return '<div class="card"><h2>資料備份（本機瀏覽器）</h2>'
- +'<p class="mut">公版 '+APP_VERSION+'（unslop 改版「派工票根・值班檯」）。所有資料（帳號、工單、照片、庫存）只存在這台裝置的瀏覽器 localStorage，不會上傳、不同裝置不同步（多人帳號權限為本機版，帳號只在這台裝置有效）。換裝置或清除瀏覽器資料前，請先匯出備份。備份匯出不含 AI Key。</p>'
+ return syncSettingsCardHtml(false)+pushSettingsCardHtml()
+ +'<div class="card"><h2>資料備份（本機瀏覽器）</h2>'
+ +'<p class="mut">公版 '+APP_VERSION+'。資料存在這台裝置的瀏覽器 localStorage；啟用上方即時同步後，整份資料以同步密碼加密上傳到自填的 Supabase／Firebase／Appwrite 專案，其他裝置自動下載。換裝置或清除瀏覽器資料前，請先匯出備份。備份匯出不含 AI Key、同步與推播設定。</p>'
  +'<div class="row"><button class="btn" onclick="exportJSON()">⬇ 匯出 JSON 備份</button>'
  +'<label class="btn sec" style="margin:0;display:inline-flex;align-items:center">⬆ 匯入 JSON 備份<input type="file" accept=".json,application/json" hidden onchange="importJSON(this)"></label></div>'
  +'<h3>匯出單一 HTML（可離線開啟／分享）</h3>'
  +'<div class="row"><button class="btn sec" onclick="exportHTML(false)">⬇ 空白版 HTML（給其他單位）</button>'
  +'<button class="btn sec" onclick="exportHTML(true)">⬇ 含目前資料 HTML</button></div>'
- +'<p class="mut">空白版不含任何帳號、工單與 Key，僅含科室／故障範本；含資料版內嵌目前全部資料（含帳號密碼雜湊），請勿公開分享。匯出的 HTML 首次開啟會載入內嵌資料，之後存於該瀏覽器。</p></div>'
- +'<div class="card"><h2>PWA 與安卓原生（未實作明示）</h2>'
-  +'<p class="small"><b>本 HTML 公版未內建 PWA 離線安裝與安卓原生功能</b>（原生推播、浮動視窗等未實作）。頁面僅嘗試註冊同目錄的 sw.js（不存在時靜默略過）；正式部署到 GitHub Pages 等 HTTPS 靜態空間時，將下列 manifest.json 與 sw.js 與本頁 index.html 放在同一目錄，才可「加入主畫面」安裝與離線開啟。APK 為同一份網頁的封裝，非原生 App。</p>'
+ +'<p class="mut">空白版不含任何帳號、工單、Key 與同步／推播設定，僅含科室／故障範本；含資料版內嵌目前全部資料（含帳號密碼雜湊），請勿公開分享。匯出的 HTML 首次開啟會載入內嵌資料，之後存於該瀏覽器。</p></div>'
+ +'<div class="card"><h2>PWA 與安卓 APK</h2>'
+  +'<p class="small">固定連結版已內建 manifest／sw.js，可「加入主畫面」安裝與離線開啟；裝置提醒需瀏覽器通知授權，網頁完全關閉時不提醒，手機即時推播請用上方 ntfy／Telegram。APK 為同一份網頁的 Capacitor 封裝（未簽章 debug 版），非原生 App，浮動視窗等原生功能未實作。</p>'
  +'<div class="row"><button class="btn sec" onclick="downloadManifest()">⬇ manifest.json</button><button class="btn sec" onclick="downloadSW()">⬇ sw.js</button></div>'
  +'<ol class="small"><li>把 index.html、manifest.json、sw.js 放到 GitHub repo，開啟 GitHub Pages，即得固定連結。</li>'
  +'<li>手機以瀏覽器開啟連結，選「加入主畫面／安裝應用程式」。</li>'
- +'<li>Android APK：以 Capacitor 等工具包裝同一份靜態檔放 GitHub Release；浮動視窗、原生推播等屬原生功能、目前未實作，網頁版與封裝版都不提供。</li></ol></div>'
+ +'<li>Android APK：以 Capacitor 包裝同一份靜態檔放 GitHub Release；浮動視窗等原生功能未實作。</li></ol></div>'
  +'<div class="card"><h2>AI 草稿助手</h2>'
  +'<h3>範本草稿（免 Key）</h3><label>選擇工單產生催辦／通知草稿</label>'
  +'<select id="ai-ticket">'+(open.length?open.map(function(t){return '<option value="'+t.id+'">'+esc(t.code+" "+t.title+"（"+t.status+"）")+"</option>"}).join(""):'<option value="">目前無未結案工單</option>')+'</select>'
- +'<div class="row" style="margin-top:10px"><button class="btn sec" onclick="templateDraft()">產生範本草稿</button></div>'
+ +'<div class="row" style="margin-top:10px"><button class="btn sec" onclick="templateDraft()">產生範本草稿</button><button class="btn sec" onclick="estimateSelectedTicket()">🧮 對選取工單 AI 估價（免 Key）</button></div>'
+  +'<p class="mut">AI 估價也可直接在報修表單與工單詳情使用：免 Key 試算品項規格、材料費、工時與總價區間並存入工單；填自己的 Key 後可在工單詳情 AI 精修。工資率假設在「基本資料維護」調整。估算非報價。</p>'
  +'<h3>進階 AI（填自己的免費 Key）</h3>'
  +'<p class="mut">本公版不內建任何 API Key。填入您自己的 Key 後存於本機瀏覽器、費用由您自己的帳戶負擔，匯出備份／HTML 不會包含 Key。可至 Google AI Studio 或 OpenAI 申請免費／付費 Key。</p>'
  +'<div class="grid g2"><div><label>服務商</label><select id="ai-provider"><option value="gemini"'+(cfg.provider==="gemini"?" selected":"")+'>Google Gemini</option><option value="openai"'+(cfg.provider==="openai"?" selected":"")+'>OpenAI</option></select></div>'
@@ -1193,9 +1221,9 @@ function vSettings(){var cfg=aiCfg();var open=DB.tickets.filter(function(t){retu
  +'<div class="row" style="margin-top:10px"><button class="btn" onclick="runAI()">用我的 Key 產生</button></div>'
  +'<label>產生結果</label><textarea id="ai-result" style="min-height:120px" placeholder="範本草稿或 AI 結果會顯示在這裡"></textarea>'
  +'<button class="btn sec" onclick="copyText(document.getElementById(\'ai-result\').value,\'草稿已複製\')">複製草稿</button></div>'
- +'<div class="card"><h2>危險區</h2><p class="mut">清除本機全部資料，回到起始空白（範例科室與故障範本會重載）。請先匯出備份。</p>'
+ +'<div class="card"><h2>危險區</h2><p class="mut">清除本機全部資料，回到起始空白（範例科室與故障範本會重載；同步設定一併清除，雲端密文保留、不被空白覆蓋）。請先匯出備份。</p>'
  +'<button class="btn danger" onclick="wipeAll()">清除全部本機資料</button></div>'}
-function exportJSON(){download("醫院請修系統備份-"+new Date().toISOString().slice(0,10)+".json",JSON.stringify(DB,null,1),"application/json");audit("匯出備份","JSON");saveDB();toast("JSON 備份已下載（不含 AI Key）")}
+function exportJSON(){download("醫院請修系統備份-"+new Date().toISOString().slice(0,10)+".json",JSON.stringify(DB,null,1),"application/json");audit("匯出備份","JSON");saveDB();toast("JSON 備份已下載（不含 AI Key、同步與推播設定）")}
 function importJSON(input){var file=(input.files||[])[0];input.value="";if(!file)return;
  file.text().then(function(text){try{var data=JSON.parse(text);
   if(!data||!Array.isArray(data.accounts)||!Array.isArray(data.tickets))throw new Error("格式不符");
@@ -1213,15 +1241,16 @@ function exportHTML(withData){var clone=document.documentElement.cloneNode(true)
  var html="<!doctype html>\n"+clone.outerHTML;
  download(withData?"醫院請修系統-含資料.html":"醫院請修系統-公版空白.html",html,"text/html;charset=utf-8");
  audit("匯出 HTML",withData?"含資料":"空白");saveDB();
- toast(withData?"含資料 HTML 已下載（含帳號雜湊，勿公開分享；不含 AI Key）":"空白版 HTML 已下載，可分享給其他單位")}
+ toast(withData?"含資料 HTML 已下載（含帳號雜湊，勿公開分享；不含 Key 與同步／推播設定）":"空白版 HTML 已下載，可分享給其他單位")}
 function manifestObj(){return{name:"醫院請修系統",short_name:"醫院請修",start_url:"./index.html",scope:"./",display:"standalone",
  background_color:"#eeeeec",theme_color:"#1a1a18",lang:"zh-Hant",
  icons:[{src:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='0' fill='%231a1a18'/%3E%3Cpath d='M42 22h16v20h20v16H58v20H42V58H22V42h20z' fill='white'/%3E%3C/svg%3E",sizes:"any",type:"image/svg+xml",purpose:"any"}]}}
 function downloadManifest(){download("manifest.json",JSON.stringify(manifestObj(),null,2),"application/json");toast("manifest.json 已下載，與 index.html 放同一目錄")}
-function downloadSW(){var sw="const C='hospital-repair-v2-20261227';\n"
+function downloadSW(){var sw="const C='qingxiu-v1.3.0-20261230';\n"
  +"self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(['./','./index.html','./manifest.json'])).then(()=>self.skipWaiting()))});\n"
  +"self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});\n"
- +"self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(fetch(e.request).then(r=>{const cp=r.clone();caches.open(C).then(c=>c.put(e.request,cp));return r}).catch(()=>caches.match(e.request)))})});\n";
+ +"self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==self.location.origin)return;e.respondWith(fetch(e.request).then(r=>{const cp=r.clone();caches.open(C).then(c=>c.put(e.request,cp));return r}).catch(()=>caches.match(e.request,{ignoreSearch:true})))});\n"
+  +"self.addEventListener('notificationclick',e=>{e.notification.close();e.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(cs=>{for(const c of cs){if('focus' in c)return c.focus()}return clients.openWindow('./index.html')}))});\n";
  download("sw.js",sw,"text/javascript");toast("sw.js 已下載，與 index.html 放同一目錄")}
 function templateDraft(){var id=val("ai-ticket");var t=DB.tickets.filter(function(x){return x.id===id})[0];
  var box=document.getElementById("ai-result");
@@ -1239,26 +1268,14 @@ async function runAI(){saveAIKeySilent();var cfg=aiCfg();var prompt=val("ai-prom
  if(!cfg.key)return toast("請先填入自己的 API Key（本公版不內建 Key）");
  if(!prompt)return toast("請填要 AI 協助的內容");
  box.value="產生中…";
- try{var text="";
-  if(cfg.provider==="openai"){var model=cfg.model||"gpt-4o-mini";
-   var r=await fetch("https://api.openai.com/v1/chat/completions",{method:"POST",
-    headers:{"Content-Type":"application/json","Authorization":"Bearer "+cfg.key},
-    body:JSON.stringify({model:model,messages:[{role:"user",content:prompt}]})});
-   var j=await r.json();if(!r.ok)throw new Error((j.error&&j.error.message)||("HTTP "+r.status));
-   text=j.choices[0].message.content;
-  }else{var gmodel=cfg.model||"gemini-2.0-flash";
-   var r2=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(gmodel)+":generateContent",
-    {method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":cfg.key},body:JSON.stringify({contents:[{parts:[{text:prompt}]}]})});
-   var j2=await r2.json();if(!r2.ok)throw new Error((j2.error&&j2.error.message)||("HTTP "+r2.status));
-   text=j2.candidates[0].content.parts.map(function(p){return p.text}).join("");
-  }
-  box.value=text;toast("AI 草稿已產生（費用計入您的 Key 帳戶）");
- }catch(e){box.value="產生失敗："+e.message+"\n請確認 Key、模型名稱與網路；部分服務商可能限制瀏覽器直接呼叫。範本草稿仍可免 Key 使用。"}}
+ try{box.value=await aiCallText(prompt);toast("AI 草稿已產生（費用計入您的 Key 帳戶）")}
+ catch(e){box.value="產生失敗："+e.message+"\n請確認 Key、模型名稱與網路；部分服務商可能限制瀏覽器直接呼叫。範本草稿與 AI 估價試算仍可免 Key 使用。"}}
 function saveAIKeySilent(){var k=document.getElementById("ai-key");if(!k)return;
  store.setItem(LS_AIKEY,JSON.stringify({provider:val("ai-provider"),model:val("ai-model"),key:k.value.trim()}))}
-function wipeAll(){openModal("<h2>清除全部本機資料？</h2><p>帳號、工單、照片、庫存將全部刪除且無法復原（AI Key 一併清除）。請確認已匯出備份。</p>"
+function wipeAll(){openModal("<h2>清除全部本機資料？</h2><p>帳號、工單、照片、庫存將全部刪除且無法復原（AI Key、同步與推播設定一併清除；雲端密文保留、不會被空白覆蓋，之後重新填同步設定可再下載）。請確認已匯出備份。</p>"
  +'<div class="row" style="margin-top:16px"><button class="btn danger" onclick="doWipe()">確認清除</button><button class="btn ghost" onclick="closeModal()">取消</button></div>')}
-function doWipe(){store.removeItem(LS_KEY);store.removeItem(LS_SESSION);store.removeItem(LS_AIKEY);try{Object.keys(localStorage).filter(function(k){return k.indexOf(LS_DRAFT)===0}).forEach(function(k){store.removeItem(k)})}catch(e){}
+function doWipe(){store.removeItem(LS_SYNC);store.removeItem(LS_PUSH);store.removeItem(LS_REMIND);syncState.status="idle";
+ store.removeItem(LS_KEY);store.removeItem(LS_SESSION);store.removeItem(LS_AIKEY);try{Object.keys(localStorage).filter(function(k){return k.indexOf(LS_DRAFT)===0}).forEach(function(k){store.removeItem(k)})}catch(e){}
  DB=defaultDB();saveDB();F=null;closeModal();state.view="dashboard";render();toast("已回到起始空白")}
 
 /* ---------- Rules ---------- */
@@ -1278,10 +1295,579 @@ function vRules(){return '<div class="card"><h2>流程規範</h2>'
  +'<h3>帳號與權限（五級）</h3><ul>'
  +'<li>管理員／主管簽核／維修人員／庫管／報修人；帳號由管理員建立或審核申請（電子郵件必填、管理員不可申請）。</li>'
  +'<li>密碼雜湊儲存、初始密碼首次登入強制變更、連續失敗 5 次鎖定 15 分鐘、停用立即無法登入。</li>'
- +'<li>本機帳號非雲端帳號，不同裝置不互通；請定期匯出 JSON 備份。</li></ul>'
- +'<h3>通知與外部串接</h3><ul><li>站內通知可複製草稿自行以 LINE／簡訊傳送；外部推播與採購下單未串接，系統不會自動發送或下單。</li>'
- +'<li>AI：範本草稿免 Key；進階 AI 使用者自填 Key、費用自付，匯出備份不含 Key。</li>'
-  +'<li>公版 '+APP_VERSION+'：資料只存本機瀏覽器 localStorage、不同裝置不同步；PWA 離線安裝需另部署 manifest／sw.js，安卓原生功能未實作。</li></ul></div>'}
+ +'<li>未啟用同步時帳號只在本機；啟用三雲即時同步後帳號加密同步，其他裝置下載後可用同一帳號登入。請定期匯出 JSON 備份。</li></ul>'
+ +'<h3>即時同步、推播與 AI 估價（v1.3.0）</h3><ul>'
+  +'<li>即時同步三選一：Supabase／Firebase／Appwrite，填自己單位的專案與同步密碼，整份資料 AES-GCM 加密上傳、開啟自動下載、變更自動上傳、每 10 秒更新，衝突以最新時間為準；不內建公開預設專案，清除設定回本機模式。同步密碼忘記將無法解密雲端資料。</li>'
+  +'<li>即時推播：ntfy／Webhook／Telegram 任填一種，站內通知產生時自動推播；裝置提醒需瀏覽器授權，網頁關閉時不提醒。LINE／簡訊／Email 與採購下單未串接，系統不會自動下單。</li>'
+  +'<li>AI 估價：報修送出自動免 Key 試算品項、材料、工時與總價區間並存入工單，工單詳情可重新試算或以自備 Key 精修；估算非報價。</li>'
+  +'<li>AI 草稿：範本免 Key；進階 AI 使用者自填 Key、費用自付，匯出備份不含 Key、同步與推播設定。</li>'
+  +'<li>公版 '+APP_VERSION+'：起始空白，資料存本機並可加密同步到自填雲端；PWA 可加入主畫面，APK 為網頁封裝、安卓原生功能未實作。</li></ul></div>'}
+
+
+/* ---------- v1.3.0 三雲即時同步（Supabase／Firebase／Appwrite） ----------
+   公版起始空白、不內建公開預設專案：由使用單位填自己的雲端專案與同步密碼。
+   整份資料（含帳號雜湊、工單、照片）以同步密碼 AES-GCM 加密後才上傳，
+   雲端只存密文；同步／推播／AI Key 設定只存本機，不進 JSON／HTML 匯出與雲端資料。
+   設定一次並啟用後：開啟自動下載、變更自動上傳、每 10 秒輪詢、回前景／恢復連線立即更新，
+   衝突以最新時間為準。清除設定回到本機模式（不是公開預設）。 */
+var LS_SYNC="hospital-repair-public-sync",LS_PUSH="hospital-repair-public-push",LS_REMIND="hospital-repair-public-remind";
+var SYNC_TABLE="qingxiu_state";
+var SYNC_PROVIDERS=[["supabase","Supabase"],["firebase","Firebase"],["appwrite","Appwrite"]];
+function syncProviderLabel(p){var f=SYNC_PROVIDERS.filter(function(x){return x[0]===p})[0];return f?f[1]:"Supabase"}
+function syncCfg(){var cfg={provider:"supabase",enabled:false,password:"",
+  supabase:{url:"",key:""},firebase:{projectId:"",apiKey:""},
+  appwrite:{endpoint:"https://cloud.appwrite.io/v1",projectId:"",databaseId:"",collectionId:"",apiKey:""}};
+ try{var d=JSON.parse(store.getItem(LS_SYNC)||"null");
+  if(d&&typeof d==="object"){if(["supabase","firebase","appwrite"].indexOf(d.provider)>=0)cfg.provider=d.provider;
+   cfg.enabled=!!d.enabled;cfg.password=d.password||"";
+   if(d.supabase)Object.assign(cfg.supabase,d.supabase);
+   if(d.firebase)Object.assign(cfg.firebase,d.firebase);
+   if(d.appwrite)Object.assign(cfg.appwrite,d.appwrite)}}catch(e){}
+ return cfg}
+function saveSyncCfg(cfg){store.setItem(LS_SYNC,JSON.stringify(cfg))}
+function cleanUrl(v){return String(v||"").replace(/\s+/g,"").replace(/\/+$/,"")}
+function isHttpsUrl(v){try{var u=new URL(v);return u.protocol==="https:"||u.hostname==="localhost"||u.hostname==="127.0.0.1"}catch(e){return false}}
+function keyRole(key){var parts=String(key).split(".");if(parts.length!==3)return"";
+ try{var b64=parts[1].replace(/-/g,"+").replace(/_/g,"/");while(b64.length%4)b64+="=";
+  return JSON.parse(atob(b64)).role||""}catch(e){return""}}
+function validateSyncCfg(cfg){
+ if(!cfg.password||cfg.password.length<8)return"請設定至少 8 字元的同步密碼（所有裝置須填同一組，忘記將無法解密雲端資料）。";
+ if(cfg.provider==="firebase"){
+  if(!/^[a-z0-9-]+$/i.test(String(cfg.firebase.projectId||"").trim()))return"Firebase Project ID 格式不正確（英數字與連字號）。";
+  if(!String(cfg.firebase.apiKey||"").trim())return"請填 Firebase Web API Key（專案設定 → 一般 → 您的應用程式）。";
+  return""}
+ if(cfg.provider==="appwrite"){
+  if(!isHttpsUrl(cleanUrl(cfg.appwrite.endpoint)))return"Appwrite Endpoint 必須是 https 開頭，如 https://cloud.appwrite.io/v1。";
+  if(!String(cfg.appwrite.projectId||"").trim())return"請填 Appwrite Project ID。";
+  if(!String(cfg.appwrite.databaseId||"").trim())return"請填 Appwrite Database ID。";
+  if(!String(cfg.appwrite.collectionId||"").trim())return"請填 Appwrite Collection ID。";
+  return""}
+ var sb=cfg.supabase||{};
+ if(!isHttpsUrl(cleanUrl(sb.url)))return"Supabase Project URL 必須是 https 開頭，如 https://xxxxxxxxxxxx.supabase.co。";
+ var key=String(sb.key||"").replace(/\s+/g,"");
+ if(!key)return"請填 Supabase anon public key。";
+ if(key.indexOf("sb_secret_")===0||keyRole(key)==="service_role")
+  return"這是 service_role／secret key，具有完整權限，絕對不要填入本頁。請改填 anon public key。";
+ var role=keyRole(key);if(role&&role!=="anon")return"這把金鑰的角色是 "+role+"，不是 anon。請改填 anon public key。";
+ return""}
+function readSyncForm(provider){var cfg=syncCfg();cfg.provider=provider||cfg.provider;
+ var g=function(id){var e=document.getElementById(id);return e?e.value:null};
+ if(g("sync-password")!=null)cfg.password=g("sync-password");
+ if(g("sb-url")!=null)cfg.supabase={url:cleanUrl(g("sb-url")),key:String(g("sb-key")||"").replace(/\s+/g,"")};
+ if(g("fb-project")!=null)cfg.firebase={projectId:String(g("fb-project")).trim(),apiKey:String(g("fb-key")||"").trim()};
+ if(g("aw-endpoint")!=null)cfg.appwrite={endpoint:cleanUrl(g("aw-endpoint"))||"https://cloud.appwrite.io/v1",
+  projectId:String(g("aw-project")||"").trim(),databaseId:String(g("aw-database")||"").trim(),
+  collectionId:String(g("aw-collection")||"").trim(),apiKey:String(g("aw-key")||"").trim()};
+ return cfg}
+var SB_SQL=["-- 醫院請修系統公版 v1.3.0：Supabase 建表（在 SQL Editor 整段執行）",
+"create table if not exists public.qingxiu_state (",
+"  id text primary key,",
+"  data jsonb not null,",
+"  updated_at timestamptz not null default now()",
+");",
+"alter table public.qingxiu_state enable row level security;",
+"drop policy if exists qingxiu_anon_all on public.qingxiu_state;",
+"create policy qingxiu_anon_all on public.qingxiu_state",
+"  for all to anon using (true) with check (true);",
+"grant select, insert, update, delete on public.qingxiu_state to anon;"].join("\n");
+var FB_RULES=["// Firebase 主控台 → Firestore Database → 規則（貼上後發布）",
+"rules_version = '2';",
+"service cloud.firestore {",
+"  match /databases/{database}/documents {",
+"    match /qingxiu_state/main {",
+"      allow read, write: if true;",
+"    }",
+"  }",
+"}"].join("\n");
+function syncSettingsCardHtml(inModal){var cfg=syncCfg();var prov=cfg.provider;
+ var opts=SYNC_PROVIDERS.map(function(p){return '<option value="'+p[0]+'"'+(p[0]===prov?" selected":"")+">"+p[1]+"</option>"}).join("");
+ var fields="";
+ if(prov==="supabase"){
+  fields='<label>Supabase Project URL</label><input id="sb-url" type="url" placeholder="https://xxxxxxxxxxxx.supabase.co" autocomplete="off" spellcheck="false" value="'+esc(cfg.supabase.url)+'">'
+  +'<label>Supabase anon public key（勿填 service_role／secret key，本頁會擋下）</label><input id="sb-key" type="password" autocomplete="off" spellcheck="false" value="'+esc(cfg.supabase.key)+'">'
+  +'<h3>Supabase 設定（約 5 分鐘）</h3><ol class="small"><li>到 <b>supabase.com</b> 建立專案（免費方案即可），專案密碼由管理者保管，不要填進本頁。</li>'
+  +'<li>左側 <b>SQL Editor</b> 貼上下方建表 SQL 整段執行（含 grant，缺了會 401）。</li>'
+  +'<li>Project Settings → API 複製 Project URL 與 anon public key 填回上方，設定同步密碼後按「儲存並啟用即時同步」。</li>'
+  +'<li>其他裝置填同一組專案與同步密碼，開啟即自動下載帳號與工單，再以原帳號登入。</li></ol>'
+  +'<pre class="syncsetup">'+esc(SB_SQL)+'</pre><button class="btn sec sm" onclick="copyText(SB_SQL,\'建表 SQL 已複製\')">複製建表 SQL</button>'}
+ else if(prov==="firebase"){
+  fields='<p class="mut">資料存在 Firestore 文件 <b>qingxiu_state/main</b>（內容為同步密碼加密的密文）。Web API Key 是專案識別碼、不是密鑰，權限由 Firestore 規則決定；下方規則允許該文件公開讀寫，知道 Project ID 的人可能覆寫密文（無法解密），正式使用請評估。Firestore 單一文件上限 1 MiB，照片多時可能超限，請改用 Supabase／Appwrite。</p>'
+  +'<label>Firebase Project ID</label><input id="fb-project" autocomplete="off" spellcheck="false" value="'+esc(cfg.firebase.projectId)+'">'
+  +'<label>Firebase Web API Key</label><input id="fb-key" type="password" autocomplete="off" spellcheck="false" value="'+esc(cfg.firebase.apiKey)+'">'
+  +'<h3>Firebase 設定（約 5 分鐘）</h3><ol class="small"><li>到 <b>console.firebase.google.com</b> 建立專案，左側 <b>Firestore Database</b> 建立資料庫。</li>'
+  +'<li>專案設定 → 一般 → 您的應用程式（Web）取得 Project ID 與 Web API Key 填回上方。</li>'
+  +'<li>Firestore → 規則貼上下方規則並發布；設定同步密碼後按「儲存並啟用即時同步」。其他裝置填同一組設定與同步密碼。</li></ol>'
+  +'<pre class="syncsetup">'+esc(FB_RULES)+'</pre><button class="btn sec sm" onclick="copyText(FB_RULES,\'Firestore 規則已複製\')">複製 Firestore 規則</button>'}
+ else{
+  fields='<p class="mut">資料存在文件 <b>main</b> 的 data／updated_at 字串屬性（內容為同步密碼加密的密文）。請在 Appwrite 專案加入本頁網域為 Web platform（CORS），Collection 權限允許讀寫；API Key 為高權限金鑰，<b>建議不填</b>，若填只存本機、請用最小權限並勿分享。</p>'
+  +'<label>Appwrite Endpoint</label><input id="aw-endpoint" type="url" autocomplete="off" spellcheck="false" value="'+esc(cfg.appwrite.endpoint)+'">'
+  +'<label>Project ID</label><input id="aw-project" autocomplete="off" spellcheck="false" value="'+esc(cfg.appwrite.projectId)+'">'
+  +'<div class="grid g2"><div><label>Database ID</label><input id="aw-database" autocomplete="off" spellcheck="false" value="'+esc(cfg.appwrite.databaseId)+'"></div>'
+  +'<div><label>Collection ID</label><input id="aw-collection" autocomplete="off" spellcheck="false" value="'+esc(cfg.appwrite.collectionId)+'"></div></div>'
+  +'<label>API Key（選填，建議不填）</label><input id="aw-key" type="password" autocomplete="off" spellcheck="false" value="'+esc(cfg.appwrite.apiKey)+'">'
+  +'<h3>Appwrite 設定（約 5 分鐘）</h3><ol class="small"><li>到 <b>cloud.appwrite.io</b> 建立專案，專案設定加入本頁網域為 <b>Web platform</b>。</li>'
+  +'<li>建立 Database 與 Collection，新增字串屬性 <b>data</b>（容量盡量大）與 <b>updated_at</b>，Collection 權限允許讀寫（或填最小權限 API Key）。</li>'
+  +'<li>填回上方各 ID 與同步密碼後按「儲存並啟用即時同步」。其他裝置填同一組設定與同步密碼。</li></ol>'}
+ return '<div class="card"><h2>即時同步（Supabase／Firebase／Appwrite 三選一）</h2>'
+ +'<p class="mut" data-sync-status>'+esc(syncStatusText())+'</p>'
+ +'<p class="mut">公版不內建公開預設專案。填自己單位的雲端專案與同步密碼並啟用後：開啟自動下載、帳號／工單／照片變更自動上傳、每 10 秒自動更新、回前景或恢復連線立即更新，衝突以最新時間為準，不需手動上傳／下載（下方強制按鈕僅供覆蓋）。整份資料以同步密碼 <b>AES-GCM 加密</b>後才上傳，雲端只存密文；但持有專案設定的人仍可能覆寫／刪除密文，請勿公開分享設定。同步密碼與雲端設定只存本機、不進備份匯出；<b>忘記同步密碼將無法解密雲端資料</b>，請由管理者保管。未啟用時為本機模式，不同裝置不同步。</p>'
+ +'<label>選擇雲端</label><select id="sync-provider" onchange="switchSyncProvider(this.value)">'+opts+'</select>'
+ +'<label>同步密碼（至少 8 字元，所有裝置同一組）</label><input id="sync-password" type="password" autocomplete="off" value="'+esc(cfg.password)+'">'
+ +fields
+ +'<div class="row" style="margin-top:14px"><button class="btn" onclick="saveSyncSettings()">儲存並啟用即時同步</button>'
+ +(cfg.enabled?'<button class="btn sec" onclick="toggleSyncEnabled(false)">暫停同步</button>':'<button class="btn sec" onclick="toggleSyncEnabled(true)">啟用已存設定</button>')
+ +'<button class="btn ghost" onclick="clearSyncSettings()">清除同步設定（回本機模式）</button></div>'
+ +'<div class="row" style="margin-top:10px"><button class="btn sec sm" onclick="askForceSync(\'download\')">強制下載覆蓋本機</button>'
+ +'<button class="btn sec sm" onclick="askForceSync(\'upload\')">強制上傳覆蓋雲端</button></div>'
+ +(inModal?'<p class="mut" style="margin-top:10px">新裝置：先在此填與原裝置相同的雲端設定與同步密碼並啟用，自動下載完成後即可用原帳號登入，不必先建立新管理員。</p>':"")
+ +"</div>"}
+function openSyncModal(){state.syncModal=true;openModal(syncSettingsCardHtml(true)
+ +'<button class="btn ghost" style="width:100%" onclick="state.syncModal=false;closeModal()">關閉</button>')}
+function refreshSyncUi(){if(state.syncModal){openSyncModal()}else{render()}updateSyncUi()}
+function switchSyncProvider(p){var cfg=readSyncForm(p);cfg.enabled=false;saveSyncCfg(cfg);
+ syncState.status="idle";syncState.lastError="";refreshSyncUi();
+ toast("已切換為 "+syncProviderLabel(p)+"，填妥設定後按「儲存並啟用即時同步」")}
+function saveSyncSettings(){var cfg=readSyncForm();var err=validateSyncCfg(cfg);
+ if(err)return toast(err);
+ cfg.enabled=true;saveSyncCfg(cfg);syncDirty=true;
+ if(state.syncModal){state.syncModal=false;closeModal();render()}
+ else render();
+ toast("即時同步已啟用（"+syncProviderLabel(cfg.provider)+"），同步中…");
+ startRealtimeSync();syncNow("save")}
+function toggleSyncEnabled(on){var cfg=readSyncForm();
+ if(on){var err=validateSyncCfg(cfg);if(err)return toast(err);cfg.enabled=true;saveSyncCfg(cfg);syncDirty=true;
+  refreshSyncUi();toast("即時同步已啟用");startRealtimeSync();syncNow("enable")}
+ else{cfg.enabled=false;saveSyncCfg(cfg);syncState.status="idle";refreshSyncUi();toast("已暫停即時同步，變更只存本機")}}
+function clearSyncSettings(){openModal("<h2>清除同步設定？</h2><p>將刪除本機的雲端設定與同步密碼，回到本機模式；雲端密文不會被刪除，之後重新填同一組設定與同步密碼即可再下載。本機資料保留。</p>"
+ +'<div class="row" style="margin-top:16px"><button class="btn danger" onclick="doClearSyncSettings()">確認清除</button><button class="btn ghost" onclick="closeModal()">取消</button></div>')}
+function doClearSyncSettings(){store.removeItem(LS_SYNC);syncState.status="idle";syncState.lastError="";
+ closeModal();if(state.syncModal){state.syncModal=false}render();toast("已清除同步設定，回到本機模式")}
+function askForceSync(dir){var cfg=syncCfg();if(!cfg.enabled)return toast("請先儲存並啟用即時同步");
+ openModal("<h2>"+(dir==="upload"?"強制上傳覆蓋雲端？":"強制下載覆蓋本機？")+"</h2><p>"
+ +(dir==="upload"?"將以本機資料（帳號 "+DB.accounts.length+"、工單 "+DB.tickets.length+"）覆蓋雲端，其他裝置下次同步會被這份取代。":"將以雲端資料覆蓋本機（帳號 "+DB.accounts.length+"、工單 "+DB.tickets.length+"），本機未同步的變更會消失。建議先匯出 JSON 備份。")
+ +'</p><div class="row" style="margin-top:16px"><button class="btn danger" onclick="closeModal();syncNow(\'force\',\''+dir+'\')">確認'+(dir==="upload"?"上傳":"下載")+'</button><button class="btn ghost" onclick="closeModal()">取消</button></div>')}
+/* ---- 加密 ---- */
+function b64enc(buf){var b=new Uint8Array(buf),s="";for(var i=0;i<b.length;i+=8192)s+=String.fromCharCode.apply(null,b.subarray(i,i+8192));return btoa(s)}
+function b64dec(s){var bin=atob(s),b=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)b[i]=bin.charCodeAt(i);return b}
+async function syncKey(password,salt){
+ if(!(window.crypto&&crypto.subtle))throw new Error("此瀏覽器環境不支援加密（需 HTTPS），已停止上傳，未送出明文。");
+ var base=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveKey"]);
+ return crypto.subtle.deriveKey({name:"PBKDF2",salt:salt,iterations:150000,hash:"SHA-256"},base,
+  {name:"AES-GCM",length:256},false,["encrypt","decrypt"])}
+async function encryptPackage(password){
+ var salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+ var key=await syncKey(password,salt);
+ var plain=new TextEncoder().encode(JSON.stringify({app:"yi-yuan-qing-xiu-xi-tong-gong-ban",version:1,db:DB,updatedAt:DB.updatedAt||Date.now()}));
+ var cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv:iv},key,plain);
+ return{app:"yi-yuan-qing-xiu-xi-tong-gong-ban",enc:1,alg:"AES-GCM-PBKDF2-SHA256",
+  salt:b64enc(salt),iv:b64enc(iv),data:b64enc(cipher),updatedAt:new Date(DB.updatedAt||Date.now()).toISOString()}}
+async function decryptPackage(pkg,password){
+ if(!pkg||pkg.enc!==1||!pkg.salt||!pkg.iv||!pkg.data)throw new Error("雲端資料格式不符（不是本系統 v1.3.0 加密同步包），未覆蓋本機。請確認雲端專案／資料表未與其他工具共用。");
+ var key=await syncKey(password,b64dec(pkg.salt));
+ var plain;
+ try{plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:b64dec(pkg.iv)},key,b64dec(pkg.data))}
+ catch(e){throw new Error("同步密碼不正確，無法解密雲端資料，未覆蓋本機。請確認所有裝置填同一組同步密碼。")}
+ var obj=JSON.parse(new TextDecoder().decode(plain));
+ if(!obj||!obj.db||!Array.isArray(obj.db.accounts)||!Array.isArray(obj.db.tickets))
+  throw new Error("雲端資料內容不完整，未覆蓋本機。");
+ return obj}
+/* ---- 三雲讀寫 ---- */
+async function cloudFetch(url,init,label){var ctrl=new AbortController(),timer=setTimeout(function(){ctrl.abort()},20000);
+ try{var r=await fetch(url,Object.assign({},init,{signal:ctrl.signal,mode:"cors",cache:"no-store",credentials:"omit"}));
+  var text=await r.text(),parsed=null;try{parsed=text?JSON.parse(text):null}catch(e){}
+  return{ok:r.ok,status:r.status,body:parsed}}
+ catch(e){throw new Error(e&&e.name==="AbortError"?"連線逾時，請確認網路後再試。":
+  "無法連上 "+label+"，請確認設定正確、裝置已連網。"+(e&&e.message?"（"+e.message+"）":""))}
+ finally{clearTimeout(timer)}}
+function errDetailText(body){if(body&&typeof body==="object")
+ return String(body.message||body.hint||(body.error&&body.error.message)||"");
+ return typeof body==="string"?body.slice(0,200):""}
+function sbHeaders(cfg,prefer){var h={"apikey":cfg.supabase.key,"Authorization":"Bearer "+cfg.supabase.key,"Content-Type":"application/json"};
+ if(prefer)h["Prefer"]=prefer;return h}
+function sbHttpError(res){var detail=errDetailText(res.body);
+ if(res.status===401||res.status===403)return"金鑰或權限不符（HTTP "+res.status+"）：請確認填的是 anon public key，且已執行完整建表 SQL（含 grant ... to anon）。"+(detail?"伺服器訊息："+detail:"");
+ if(res.status===404)return"找不到資料表 "+SYNC_TABLE+"（HTTP 404）：請先在 Supabase SQL Editor 執行建表 SQL。";
+ return"Supabase 回應錯誤（HTTP "+res.status+"）"+(detail?"："+detail:"")+"。"}
+function fbDocUrl(cfg){return"https://firestore.googleapis.com/v1/projects/"
+ +encodeURIComponent(String(cfg.firebase.projectId).trim())
+ +"/databases/(default)/documents/"+SYNC_TABLE+"/main?key="
+ +encodeURIComponent(String(cfg.firebase.apiKey).trim())}
+function awDocsUrl(cfg){return cleanUrl(cfg.appwrite.endpoint)+"/databases/"
+ +encodeURIComponent(String(cfg.appwrite.databaseId).trim())+"/collections/"
+ +encodeURIComponent(String(cfg.appwrite.collectionId).trim())+"/documents"}
+function awHeaders(cfg){var h={"Content-Type":"application/json","X-Appwrite-Project":String(cfg.appwrite.projectId).trim()};
+ if(String(cfg.appwrite.apiKey||"").trim())h["X-Appwrite-Key"]=String(cfg.appwrite.apiKey).trim();return h}
+async function cloudRead(cfg){
+ if(cfg.provider==="firebase"){
+  var fr=await cloudFetch(fbDocUrl(cfg),{method:"GET"},"Firebase");
+  if(fr.status===404)return null;
+  if(!fr.ok){var fd=errDetailText(fr.body);
+   if(fr.status===401||fr.status===403)throw new Error("Firebase 拒絕存取（HTTP "+fr.status+"）：請確認 Firestore 規則允許 "+SYNC_TABLE+"/main 讀寫，且 API Key 正確。"+(fd?"伺服器訊息："+fd:""));
+   throw new Error("Firebase 回應錯誤（HTTP "+fr.status+"）"+(fd?"："+fd:"")+"。")}
+  var fields=(fr.body&&fr.body.fields)||{},pkg=null;
+  try{pkg=JSON.parse((fields.data&&fields.data.stringValue)||"null")}catch(e){}
+  return{pkg:pkg,updatedAt:(fields.updatedAt&&fields.updatedAt.stringValue)||""}}
+ if(cfg.provider==="appwrite"){
+  var ar=await cloudFetch(awDocsUrl(cfg)+"/main",{method:"GET",headers:awHeaders(cfg)},"Appwrite");
+  if(ar.status===404)return null;
+  if(!ar.ok){var ad=errDetailText(ar.body);
+   if(ar.status===401||ar.status===403)throw new Error("Appwrite 拒絕存取（HTTP "+ar.status+"）：請確認 Collection 權限允許讀寫（或填 API Key）、Project ID 正確，且已加入本頁 Web platform。"+(ad?"伺服器訊息："+ad:""));
+   throw new Error("Appwrite 回應錯誤（HTTP "+ar.status+"）"+(ad?"："+ad:"")+"。")}
+  var apkg=null;try{apkg=JSON.parse(String((ar.body&&ar.body.data)||"null"))}catch(e){}
+  return{pkg:apkg,updatedAt:String((ar.body&&ar.body.updated_at)||"")}}
+ var res=await cloudFetch(cleanUrl(cfg.supabase.url)+"/rest/v1/"+SYNC_TABLE+"?id=eq.main&select=data,updated_at",
+  {method:"GET",headers:sbHeaders(cfg)},"Supabase");
+ if(!res.ok)throw new Error(sbHttpError(res));
+ var row=Array.isArray(res.body)?res.body[0]:null;
+ if(!row)return null;
+ return{pkg:row.data,updatedAt:row.updated_at||""}}
+async function cloudWrite(cfg,pkg,nowIso){
+ if(cfg.provider==="firebase"){
+  var fr=await cloudFetch(fbDocUrl(cfg),{method:"PATCH",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({fields:{data:{stringValue:JSON.stringify(pkg)},updatedAt:{stringValue:nowIso}}})},"Firebase");
+  if(!fr.ok)throw new Error("Firebase 上傳失敗（HTTP "+fr.status+"）"+(errDetailText(fr.body)?"："+errDetailText(fr.body):"")
+   +"。Firestore 單一文件上限 1 MiB，照片過多時請減少照片或改用 Supabase／Appwrite。");
+  return}
+ if(cfg.provider==="appwrite"){
+  var payload={data:JSON.stringify(pkg),updated_at:nowIso};
+  var patch=await cloudFetch(awDocsUrl(cfg)+"/main",{method:"PATCH",headers:awHeaders(cfg),body:JSON.stringify({data:payload})},"Appwrite");
+  if(patch.ok)return;
+  if(patch.status===404){
+   var post=await cloudFetch(awDocsUrl(cfg),{method:"POST",headers:awHeaders(cfg),
+    body:JSON.stringify({documentId:"main",data:payload})},"Appwrite");
+   if(post.ok)return;
+   throw new Error("Appwrite 建立文件失敗（HTTP "+post.status+"）"+(errDetailText(post.body)?"："+errDetailText(post.body):"")
+    +"。請確認 Collection 已建立 data（字串，容量盡量大）與 updated_at（字串）屬性，且權限允許建立。")}
+  throw new Error("Appwrite 上傳失敗（HTTP "+patch.status+"）"+(errDetailText(patch.body)?"："+errDetailText(patch.body):"")
+   +"。請確認 Collection 屬性 data 容量足夠、權限允許更新。")}
+ var up=await cloudFetch(cleanUrl(cfg.supabase.url)+"/rest/v1/"+SYNC_TABLE+"?on_conflict=id",
+  {method:"POST",headers:sbHeaders(cfg,"resolution=merge-duplicates,return=representation"),
+   body:JSON.stringify({id:"main",data:pkg,updated_at:nowIso})},"Supabase");
+ if(!up.ok)throw new Error(sbHttpError(up))}
+/* ---- 同步引擎 ---- */
+var syncState={status:"idle",lastSyncAt:null,lastError:"",inFlight:false,pending:false,started:false};
+var syncDirty=false,syncUploadTimer=null;
+function syncStatusText(){var cfg=syncCfg();
+ if(!cfg.enabled)return"即時同步未啟用（本機模式，不同裝置不同步）。填自己單位的雲端專案與同步密碼即可啟用。";
+ var when=syncState.lastSyncAt?"・最後同步 "+fmt(syncState.lastSyncAt):"";
+ var prov=syncProviderLabel(cfg.provider);
+ if(syncState.status==="syncing")return"即時同步中…（"+prov+"・開啟自動下載・變更自動上傳・每 10 秒更新）"+when;
+ if(syncState.status==="ok")return"即時同步已開啟（"+prov+"）・已同步"+when+"（每 10 秒自動更新）";
+ if(syncState.status==="offline")return"目前離線，變更先存本機，恢復連線後自動同步"+when;
+ if(syncState.status==="error")return"即時同步暫時失敗，將自動重試"+when+(syncState.lastError?"・"+syncState.lastError:"");
+ return"即時同步啟動中…（"+prov+"）"}
+function updateSyncUi(){document.querySelectorAll("[data-sync-status]").forEach(function(x){x.textContent=syncStatusText()})}
+function scheduleSyncUpload(){var cfg=syncCfg();if(!cfg.enabled)return;
+ syncDirty=true;clearTimeout(syncUploadTimer);
+ syncUploadTimer=setTimeout(function(){syncNow("change")},800)}
+function hasLocalData(){return!!(DB.accounts.length||DB.tickets.length||DB.applications.length||DB.parts.length||DB.maintPlans.length)}
+async function syncNow(reason,force){
+ if(syncState.inFlight){syncState.pending=true;return}
+ var cfg=syncCfg();if(!cfg.enabled){syncState.status="idle";updateSyncUi();return}
+ if(typeof navigator!=="undefined"&&navigator.onLine===false){syncState.status="offline";updateSyncUi();return}
+ var cfgErr=validateSyncCfg(cfg);
+ if(cfgErr){syncState.status="error";syncState.lastError=cfgErr;updateSyncUi();return}
+ syncState.inFlight=true;syncState.status="syncing";updateSyncUi();
+ try{
+  var cloud=await cloudRead(cfg);
+  var cloudObj=null,cloudTime=0;
+  if(cloud&&cloud.pkg){cloudObj=await decryptPackage(cloud.pkg,cfg.password);
+   cloudTime=Number(cloudObj.updatedAt)||Date.parse(cloud.pkg.updatedAt||cloud.updatedAt||"")||0}
+  var localTime=Number(DB.updatedAt)||0;
+  var doDownload=force==="download"||(cloudObj&&(!hasLocalData()||cloudTime>localTime));
+  var doUpload=force==="upload"||(!cloudObj&&hasLocalData())||(cloudObj&&!doDownload&&(localTime>cloudTime||syncDirty));
+  if(doDownload&&cloudObj){
+   if(state.view==="repair"&&F){syncDraft();saveRepairDraft()}
+   var beforeIds={};DB.notices.forEach(function(n){beforeIds[n.id]=1});
+   DB=sanitizeDB(cloudObj.db);DB.updatedAt=cloudTime||Date.now();
+   saveDB({fromSync:true});syncDirty=false;
+   deviceNotifyNewNotices(beforeIds);
+   if(state.view!=="settings"&&!state.syncModal)render();
+   checkOverdueReminders();
+  }else if(doUpload){
+   var uploadedAt=DB.updatedAt;
+   var pkg=await encryptPackage(cfg.password);
+   await cloudWrite(cfg,pkg,new Date(DB.updatedAt||Date.now()).toISOString());
+   if(DB.updatedAt===uploadedAt)syncDirty=false;
+  }else syncDirty=false;
+  syncState.status="ok";syncState.lastError="";syncState.lastSyncAt=Date.now();
+ }catch(e){
+  syncState.status=(typeof navigator!=="undefined"&&navigator.onLine===false)?"offline":"error";
+  syncState.lastError=e&&e.message?e.message:String(e);
+ }finally{
+  syncState.inFlight=false;updateSyncUi();
+  if(syncState.pending){syncState.pending=false;setTimeout(function(){syncNow("pending")},200)}
+  else if(syncDirty&&syncState.status==="ok")scheduleSyncUpload();
+ }}
+function startRealtimeSync(){
+ if(syncState.started){if(syncCfg().enabled)syncNow("restart");return}
+ syncState.started=true;
+ if(syncCfg().enabled)syncNow("open");
+ setInterval(function(){if(!document.hidden&&syncCfg().enabled)syncNow("poll")},10000);
+ document.addEventListener("visibilitychange",function(){if(!document.hidden&&syncCfg().enabled)syncNow("foreground")});
+ window.addEventListener("online",function(){if(syncCfg().enabled)syncNow("online")});
+ window.addEventListener("offline",function(){syncState.status="offline";updateSyncUi()});
+ setTimeout(checkOverdueReminders,5000);
+ setInterval(checkOverdueReminders,30*60*1000)}
+/* ---------- v1.3.0 即時推播（ntfy／Webhook／Telegram）＋裝置提醒 ----------
+   站內通知產生時即時推到已設定的管道；設定與金鑰只存本機、不進備份與雲端。
+   推播由產生通知的那台裝置送出，建議在值班／管理裝置設定；
+   其他裝置靠即時同步收到通知並以裝置提醒跳出。LINE／簡訊／Email 未串接。 */
+function pushCfg(){var cfg={ntfyServer:"https://ntfy.sh",ntfyTopic:"",ntfyToken:"",
+  webhookUrl:"",webhookSecret:"",telegramBotToken:"",telegramChatId:"",
+  deviceNotify:false,overdueNotify:true};
+ try{var d=JSON.parse(store.getItem(LS_PUSH)||"null");
+  if(d&&typeof d==="object")Object.assign(cfg,d)}catch(e){}
+ return cfg}
+function pushChannels(cfg){cfg=cfg||pushCfg();var ch=[];
+ if(String(cfg.ntfyTopic||"").trim())ch.push("ntfy");
+ if(String(cfg.webhookUrl||"").trim())ch.push("Webhook");
+ if(String(cfg.telegramBotToken||"").trim()&&String(cfg.telegramChatId||"").trim())ch.push("Telegram");
+ return ch}
+function pushSettingsCardHtml(){var cfg=pushCfg();var ch=pushChannels(cfg);
+ var perm=(typeof Notification==="undefined")?"unsupported":Notification.permission;
+ return '<div class="card"><h2>即時推播與裝置提醒（ntfy／Webhook／Telegram）</h2>'
+ +'<p class="mut">新報修、派單、接單到場、進度、完工待驗收、結案／退回、低庫存與帳號申請等站內通知產生時，即時推到已設定的管道（任填一種即可、三種可同時）。設定與金鑰只存本機、不進備份與雲端；推播內容含工單標題與科室地點，請用難猜的 ntfy 主題、勿公開 Webhook 網址與 Bot Token。LINE／簡訊／Email 未串接。目前已設定：<b>'+(ch.length?ch.join("、"):"尚未設定外部推播")+"</b>。</p>"
+ +'<h3>ntfy（手機推播）</h3><p class="mut">手機安裝免費 ntfy App，訂閱下方主題即可收到推播；知道主題的人都能訂閱，請用一串難猜的隨機字。</p>'
+ +'<div class="grid g2"><div><label>ntfy 伺服器</label><input id="push-ntfy-server" value="'+esc(cfg.ntfyServer)+'"></div>'
+ +'<div><label>ntfy 主題（難猜隨機字）</label><input id="push-ntfy-topic" autocomplete="off" value="'+esc(cfg.ntfyTopic)+'"></div></div>'
+ +'<label>ntfy 存取權杖（選填，自架／保護主題才填）</label><input id="push-ntfy-token" type="password" autocomplete="off" value="'+esc(cfg.ntfyToken)+'">'
+ +'<h3>Webhook</h3><label>Webhook 網址（POST JSON 含 text／content，Discord／Slack 可直接用）</label><input id="push-webhook" type="url" autocomplete="off" value="'+esc(cfg.webhookUrl)+'">'
+ +'<label>Webhook Bearer 密鑰（選填）</label><input id="push-webhook-secret" type="password" autocomplete="off" value="'+esc(cfg.webhookSecret)+'">'
+ +'<h3>Telegram</h3><div class="grid g2"><div><label>Bot Token</label><input id="push-tg-token" type="password" autocomplete="off" value="'+esc(cfg.telegramBotToken)+'"></div>'
+ +'<div><label>Chat ID</label><input id="push-tg-chat" autocomplete="off" value="'+esc(cfg.telegramChatId)+'"></div></div>'
+ +'<h3>裝置提醒（本機瀏覽器通知）</h3><p class="mut">授權後，同步收到給我的新通知與逾期未結案工單（同一工單每天最多提醒一次）會跳系統通知。網頁完全關閉時不提醒，手機請用 ntfy／Telegram。目前權限：<b>'
+ +(perm==="granted"?"已授權":perm==="denied"?"已被封鎖（請到瀏覽器設定開啟）":perm==="unsupported"?"此瀏覽器不支援":"尚未授權")+"</b>。</p>"
+ +'<label class="checkline"><input type="checkbox" id="push-device" '+(cfg.deviceNotify?"checked":"")+'><span>啟用裝置提醒（儲存時會請求通知權限）</span></label>'
+ +'<label class="checkline"><input type="checkbox" id="push-overdue" '+(cfg.overdueNotify?"checked":"")+'><span>逾期未結案每日提醒一次</span></label>'
+ +'<div class="row" style="margin-top:14px"><button class="btn" onclick="savePushSettings()">儲存推播設定</button>'
+ +'<button class="btn sec" onclick="testPush()">發送測試推播</button>'
+ +'<button class="btn ghost" onclick="clearPushSettings()">清除推播設定</button></div></div>'}
+function readPushForm(){return{ntfyServer:val("push-ntfy-server")||"https://ntfy.sh",
+ ntfyTopic:val("push-ntfy-topic"),ntfyToken:document.getElementById("push-ntfy-token").value.trim(),
+ webhookUrl:val("push-webhook"),webhookSecret:document.getElementById("push-webhook-secret").value.trim(),
+ telegramBotToken:document.getElementById("push-tg-token").value.trim(),telegramChatId:val("push-tg-chat"),
+ deviceNotify:document.getElementById("push-device").checked,
+ overdueNotify:document.getElementById("push-overdue").checked}}
+async function savePushSettings(){var cfg=readPushForm();
+ if(cfg.webhookUrl&&!isHttpsUrl(cfg.webhookUrl))return toast("Webhook 網址必須是 https 開頭");
+ if(cfg.ntfyTopic&&!isHttpsUrl(cfg.ntfyServer))return toast("ntfy 伺服器必須是 https 開頭");
+ store.setItem(LS_PUSH,JSON.stringify(cfg));
+ var extra="";
+ if(cfg.deviceNotify&&typeof Notification!=="undefined"&&Notification.permission==="default"){
+  try{var perm=await Notification.requestPermission();
+   extra=perm==="granted"?"，裝置提醒已授權":"，裝置提醒未授權（可在瀏覽器設定開啟）"}catch(e){}}
+ else if(cfg.deviceNotify&&typeof Notification!=="undefined"&&Notification.permission==="denied")
+  extra="，但瀏覽器通知已被封鎖，請到瀏覽器設定開啟";
+ render();var ch=pushChannels(cfg);
+ toast("推播設定已存於本機"+(ch.length?"，已啟用："+ch.join("、"):"，尚未設定外部推播管道")+extra)}
+function clearPushSettings(){store.removeItem(LS_PUSH);render();toast("已清除本機推播與裝置提醒設定")}
+async function pushFetch(url,init){var ctrl=new AbortController(),timer=setTimeout(function(){ctrl.abort()},10000);
+ try{return await fetch(url,Object.assign({},init,{signal:ctrl.signal,mode:"cors",cache:"no-store",credentials:"omit"}))}
+ finally{clearTimeout(timer)}}
+async function sendPushAll(title,message,meta){var cfg=pushCfg(),jobs=[];meta=meta||{};
+ if(String(cfg.ntfyTopic||"").trim()){
+  var server=String(cfg.ntfyServer||"https://ntfy.sh").trim().replace(/\/+$/,"");
+  var nh={"Content-Type":"application/json"};
+  if(String(cfg.ntfyToken||"").trim())nh["Authorization"]="Bearer "+String(cfg.ntfyToken).trim();
+  jobs.push({label:"ntfy",run:function(){return pushFetch(server+"/",{method:"POST",headers:nh,
+   body:JSON.stringify({topic:String(cfg.ntfyTopic).trim(),title:"醫院請修・"+title,
+    message:message,priority:meta.priority||3,tags:[meta.tag||"wrench"]})})}})}
+ if(String(cfg.webhookUrl||"").trim()){
+  var wh={"Content-Type":"application/json"};
+  if(String(cfg.webhookSecret||"").trim())wh["Authorization"]="Bearer "+String(cfg.webhookSecret).trim();
+  var text="【醫院請修・"+title+"】"+message;
+  jobs.push({label:"Webhook",run:function(){return pushFetch(String(cfg.webhookUrl).trim(),
+   {method:"POST",headers:wh,body:JSON.stringify({app:"醫院請修系統",event:meta.event||"notification",
+    title:title,body:message,ticketId:meta.ticketId||"",recipientRole:meta.role||"",
+    text:text,content:text,createdAt:new Date().toISOString()})})}})}
+ if(String(cfg.telegramBotToken||"").trim()&&String(cfg.telegramChatId||"").trim()){
+  jobs.push({label:"Telegram",run:function(){return pushFetch(
+   "https://api.telegram.org/bot"+String(cfg.telegramBotToken).trim()+"/sendMessage",
+   {method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({chat_id:String(cfg.telegramChatId).trim(),
+     text:"【醫院請修・"+title+"】\n"+message})})}})}
+ if(!jobs.length)return[];
+ var settled=await Promise.allSettled(jobs.map(function(j){return j.run()}));
+ return settled.map(function(r,i){
+  if(r.status==="fulfilled"&&r.value.ok)return jobs[i].label+" 推播成功";
+  if(r.status==="fulfilled")return jobs[i].label+" 推播失敗（HTTP "+r.value.status+"）";
+  return jobs[i].label+" 推播失敗（"+(r.reason&&r.reason.name==="AbortError"?"連線逾時":
+   (r.reason&&r.reason.message?r.reason.message:"連線錯誤"))+"）"})}
+var pendingPush=[],pendingPushTimer=null;
+function queueExternalPush(n){if(!pushChannels().length)return;
+ pendingPush.push(n);clearTimeout(pendingPushTimer);
+ pendingPushTimer=setTimeout(flushExternalPush,1500)}
+async function flushExternalPush(){
+ var list=pendingPush.splice(0,pendingPush.length)
+  .filter(function(n){return DB.notices.indexOf(n)>=0});
+ if(!list.length)return;
+ var send=list.slice(0,5);
+ for(var i=0;i<send.length;i++){var n=send[i];
+  var who=n.toUser?("（通知："+acctName(n.toUser)+"）"):(n.toRole?("（通知："+(ROLES[n.toRole]||n.toRole)+"）"):"");
+  await sendPushAll(n.title,(n.body||"")+who,{ticketId:n.ticketId,role:n.toRole,event:"notification",
+   priority:/急件|新報修|新派單|逾期/.test(n.title)?4:3,
+   tag:/結案/.test(n.title)?"white_check_mark":"wrench"})}
+ if(list.length>5)await sendPushAll("另有 "+(list.length-5)+" 則新通知","請開啟醫院請修系統通知中心查看。",{})}
+async function testPush(){var cfg=pushCfg();
+ if(!pushChannels(cfg).length&&!cfg.deviceNotify)
+  return toast("尚未設定推播：請先填 ntfy 主題、Webhook 網址或 Telegram，或開啟裝置提醒後儲存");
+ toast("測試推播發送中…");
+ var results=await sendPushAll("測試推播","這是醫院請修系統公版 v1.3.0 的測試推播，收到代表設定成功。",{event:"test"});
+ if(cfg.deviceNotify&&typeof Notification!=="undefined"&&Notification.permission==="default"){
+  try{await Notification.requestPermission()}catch(e){}}
+ var shown=await showDeviceNotification("醫院請修・測試提醒","裝置提醒測試成功。","qingxiu-test");
+ if(cfg.deviceNotify)results.push(shown?"裝置提醒已顯示":"裝置提醒未顯示（權限或瀏覽器不支援）");
+ toast(results.length?results.join("；"):"沒有可測試的推播管道")}
+function deviceNotifyReady(){return pushCfg().deviceNotify&&typeof Notification!=="undefined"&&Notification.permission==="granted"}
+async function showDeviceNotification(title,body,tag){if(!deviceNotifyReady())return false;
+ var opts={body:body,tag:tag||"qingxiu",icon:"icon.svg",badge:"icon.svg"};
+ try{if("serviceWorker" in navigator){
+   var reg=await navigator.serviceWorker.getRegistration();
+   if(reg&&reg.showNotification){await reg.showNotification(title,opts);return true}}
+  new Notification(title,opts);return true}catch(e){return false}}
+function deviceNotifyNewNotices(beforeIds){if(!deviceNotifyReady())return;
+ var m=me();if(!m)return;
+ var fresh=myNotices().filter(function(n){return!beforeIds[n.id]&&n.readBy.indexOf(m.id)<0});
+ fresh.slice(0,3).forEach(function(n){
+  showDeviceNotification("醫院請修・"+n.title,n.body||"","qingxiu-n-"+n.id)});
+ if(fresh.length>3)showDeviceNotification("醫院請修・新通知",
+  "另有 "+(fresh.length-3)+" 則新通知，請開啟通知中心查看。","qingxiu-more")}
+async function checkOverdueReminders(){var cfg=pushCfg();
+ if(!cfg.deviceNotify||!cfg.overdueNotify||!deviceNotifyReady()||!me())return;
+ var today=new Date().toISOString().slice(0,10),seen={};
+ try{seen=JSON.parse(store.getItem(LS_REMIND)||"{}")||{}}catch(e){}
+ var due=visibleTickets().filter(function(t){
+  return t.status!=="已結案"&&t.slaDue<Date.now()&&seen[t.id]!==today});
+ if(!due.length)return;
+ var first=due[0];
+ var shown=await showDeviceNotification("醫院請修・逾期未結案 "+due.length+" 件",
+  first.code+"「"+first.title+"」（"+first.dept+" "+(first.location||"")+"）已逾期"
+  +(due.length>1?"，另有 "+(due.length-1)+" 件逾期":"")+"，請開啟工單列表處理。",
+  "qingxiu-overdue-"+today);
+ if(!shown)return;
+ due.forEach(function(t){seen[t.id]=today});
+ try{store.setItem(LS_REMIND,JSON.stringify(seen))}catch(e){}}
+/* ---------- v1.3.0 AI 估價（免 Key 試算＋自備 Key 精修） ----------
+   依故障類型／標籤／關鍵字、備品庫存價格與同類已結案工單實際成本試算
+   品項規格、材料費、工時與總價區間；屬估算非報價，實際以現場勘查與核定為準。 */
+function estimateRepair(input){
+ var fault=input.faultType||"其他",tags=input.tags||[];
+ var text=[input.equipment||"",input.desc||"",tags.join(" ")].join(" ");
+ var base={
+  "電力設備":{items:["斷路器／插座／開關檢修或更換","燈具／燈管／驅動器更換","線路查修與絕緣測試"],parts:[300,3000],hours:[0.5,2],safety:"斷電掛牌後施工，確認無電再作業；冒煙異味先斷電並通報。"},
+  "醫療設備":{items:["設備檢測與故障模組判定","原廠／代理商維修或模組更換","校正與功能測試"],parts:[1000,15000],hours:[1,4],safety:"醫療設備維修後須功能測試與記錄，必要時通知使用單位停用標示。"},
+  "給排水":{items:["止水／更換閥件與軟管","疏通或更換排水管件","馬桶水箱零件／沖水組更換"],parts:[300,4000],hours:[0.5,3],safety:"先關閉水源閥，留意漏水影響下方樓層與電氣設備。"},
+  "空調設備":{items:["濾網／排水盤清洗疏通","感測器／控制板檢修更換","冷媒查漏與補充（需合格人員）"],parts:[500,8000],hours:[1,4],safety:"高處與冷媒作業依規定防護，漏水先確認不滴入電氣設備。"},
+  "建築與門窗":{items:["門鎖／鉸鏈／門弓器更換調整","門窗玻璃或板材修補更換","天花板／地板局部修補"],parts:[300,6000],hours:[1,4],safety:"施工區隔離警示，玻璃與高處作業注意墜落物。"},
+  "其他":{items:["現場檢測判定","零件更換或局部修補","功能測試"],parts:[300,3000],hours:[0.5,2],safety:"依現場狀況評估，先確認不影響病人安全與醫療作業。"}}[fault]
+  ||{items:["現場檢測判定","零件更換或局部修補","功能測試"],parts:[300,3000],hours:[0.5,2],safety:"依現場狀況評估。"};
+ var parts=base.parts.slice(),hours=base.hours.slice(),items=base.items.slice(),notes=[];
+ var tagRules=[
+  [/電梯/,[2000,20000],[2,8],"電梯屬特種設備，原則委由維護廠商處理並留紀錄。"],
+  [/冒煙|異味|燒/,[1000,8000],[1,4],"疑似電氣異常，先斷電隔離再查修。"],
+  [/無電|跳電/,[500,5000],[0.5,3],"先確認迴路負載與斷路器狀態。"],
+  [/漏水|滲水/,[500,6000],[1,4],"先止水並確認漏源，乾燥後再復原裝修。"],
+  [/馬桶/,[300,3500],[0.5,2],""],
+  [/燈具|燈管|照明/,[100,1200],[0.5,1.5],""],
+  [/門鎖/,[300,2500],[0.5,1.5],""],
+  [/電視/,[500,6000],[0.5,2],""],
+  [/無法開機|警報/,[800,12000],[1,4],"醫療設備先確認備援設備可用。"],
+  [/不冷|冷氣|空調/,[500,8000],[1,4],""],
+  [/堵塞|不通/,[300,3000],[0.5,3],""],
+  [/主機|冰水|鍋爐|發電機|高壓氧|空壓/,[5000,60000],[4,16],"大型機電設備建議委商並事前估價核定。"],
+  [/整台|更換整|換新/,[3000,30000],[2,8],"整台更換須依採購程序辦理。"]];
+ tagRules.forEach(function(r){if(r[0].test(text)){
+  parts=[Math.max(parts[0],r[1][0]),Math.max(parts[1],r[1][1])];
+  hours=[Math.max(hours[0],r[2][0]),Math.max(hours[1],r[2][1])];
+  if(r[3])notes.push(r[3])}});
+ if(input.priority==="急件"){hours[0]=Math.max(hours[0],0.5);notes.push("急件優先處理，工時以到場搶修估算，不含待料時間。")}
+ var stockHits=DB.parts.filter(function(p){
+  return p.name&&text.indexOf(p.name)>=0||(p.spec&&text.indexOf(p.spec)>=0)});
+ if(stockHits.length){notes.push("備品庫存有相符品項："+stockHits.slice(0,3).map(function(p){
+   return p.name+(p.spec?"（"+p.spec+"）":"")+" 庫存 "+p.qty+" "+p.unit+"、"+money(p.price)+"/"+p.unit}).join("；")+"，領料可降低材料費。")}
+ var hist=DB.tickets.filter(function(t){return t.status==="已結案"&&t.faultType===fault&&((t.costParts||0)+(t.laborCost||0))>0})
+  .map(function(t){return (t.costParts||0)+(t.laborCost||0)}).sort(function(a,b){return a-b});
+ var histNote="";
+ if(hist.length){var med=hist[Math.floor(hist.length/2)];
+  histNote="同類已結案 "+hist.length+" 件實際成本中位數 "+money(med)+"，已納入區間校準。";
+  var lo=Math.round(med*0.7),hi=Math.round(med*1.4);
+  var rateLow=(DB.settings&&DB.settings.laborRateLow)||600,rateHigh=(DB.settings&&DB.settings.laborRateHigh)||900;
+  var curLo=parts[0]+hours[0]*rateLow,curHi=parts[1]+hours[1]*rateHigh;
+  if(lo<curLo||hi>curHi){var scaleLo=lo/Math.max(curLo,1),scaleHi=hi/Math.max(curHi,1);
+   if(scaleLo<1)parts[0]=Math.round(parts[0]*scaleLo);
+   if(scaleHi>1)parts[1]=Math.round(parts[1]*scaleHi)}}
+ var laborLow=(DB.settings&&DB.settings.laborRateLow)||600;
+ var laborHigh=(DB.settings&&DB.settings.laborRateHigh)||900;
+ var round100=function(n){return Math.max(100,Math.round(n/100)*100)};
+ var est={at:Date.now(),source:"免 Key 試算（依故障類型／標籤／庫存／歷史成本）",
+  items:items,partsLow:round100(parts[0]),partsHigh:round100(parts[1]),
+  hoursLow:hours[0],hoursHigh:hours[1],
+  laborRateLow:laborLow,laborRateHigh:laborHigh,
+  priority:input.priority||"一般",safety:base.safety,
+  note:(notes.join(" ")+(histNote?" "+histNote:"")).trim(),aiNote:""};
+ est.laborLow=round100(est.hoursLow*laborLow);est.laborHigh=round100(est.hoursHigh*laborHigh);
+ est.totalLow=est.partsLow+est.laborLow;est.totalHigh=est.partsHigh+est.laborHigh;
+ return est}
+function estimateHtml(est){if(!est)return"";
+ return '<div class="alert info" style="margin-top:10px"><b>🧮 AI 估價</b> <span class="mut">'+esc(est.source||"")+"・"+fmt(est.at)+"</span>"
+ +"<br>建議品項／規格："+esc((est.items||[]).join("；"))
+ +"<br>材料費 "+money(est.partsLow)+"～"+money(est.partsHigh)
+ +"・工時 "+est.hoursLow+"～"+est.hoursHigh+" 小時（工資率假設 "+money(est.laborRateLow)+"～"+money(est.laborRateHigh)+"/時，工資 "+money(est.laborLow)+"～"+money(est.laborHigh)+"）"
+ +"<br><b>總價區間 "+money(est.totalLow)+"～"+money(est.totalHigh)+"</b>・優先級 "+esc(est.priority||"一般")
+ +"<br>安全事項："+esc(est.safety||"")
+ +(est.note?"<br>"+esc(est.note):"")
+ +(est.aiNote?"<br><b>自備 Key AI 精修：</b>"+esc(est.aiNote):"")
+ +'<br><span class="mut">估算非報價，實際以現場勘查、備品價格與核定程序為準。</span></div>'}
+function estimateForForm(){syncDraft();
+ if(!F.faultType)return toast("請先選故障類型");
+ F.estimate=estimateRepair({faultType:F.faultType,tags:F.tags,equipment:F.equipment,desc:F.desc,priority:F.priority});
+ var box=document.getElementById("f-estimate");if(box)box.innerHTML=estimateHtml(F.estimate);
+ toast("AI 估價完成："+money(F.estimate.totalLow)+"～"+money(F.estimate.totalHigh))}
+function estimateForTicket(){var t=getTicket();if(!t)return;
+ t.aiEstimate=estimateRepair(t);hist(t,"AI 估價（免 Key 試算）"+money(t.aiEstimate.totalLow)+"～"+money(t.aiEstimate.totalHigh));
+ audit("AI估價",t.code);saveDB();render();toast("AI 估價完成（估算非報價）")}
+function estimateSelectedTicket(){var id=val("ai-ticket");
+ var t=DB.tickets.filter(function(x){return x.id===id})[0];
+ var box=document.getElementById("ai-result");
+ if(!t){box.value="目前沒有未結案工單可估價。";return}
+ t.aiEstimate=estimateRepair(t);hist(t,"AI 估價（免 Key 試算）"+money(t.aiEstimate.totalLow)+"～"+money(t.aiEstimate.totalHigh));
+ audit("AI估價",t.code);saveDB();
+ box.value="【AI 估價】"+t.code+" "+t.title+"\n品項："+t.aiEstimate.items.join("；")
+  +"\n材料 "+money(t.aiEstimate.partsLow)+"～"+money(t.aiEstimate.partsHigh)
+  +"，工時 "+t.aiEstimate.hoursLow+"～"+t.aiEstimate.hoursHigh+" 小時"
+  +"\n總價區間 "+money(t.aiEstimate.totalLow)+"～"+money(t.aiEstimate.totalHigh)
+  +"（估算非報價）\n安全："+t.aiEstimate.safety+(t.aiEstimate.note?"\n"+t.aiEstimate.note:"");
+ toast("AI 估價已存入工單 "+t.code)}
+async function aiCallText(prompt){var cfg=aiCfg();
+ if(!cfg.key)throw new Error("請先在「設定與備份」填入自己的 API Key（本公版不內建 Key）");
+ if(cfg.provider==="openai"){var model=cfg.model||"gpt-4o-mini";
+  var r=await fetch("https://api.openai.com/v1/chat/completions",{method:"POST",
+   headers:{"Content-Type":"application/json","Authorization":"Bearer "+cfg.key},
+   body:JSON.stringify({model:model,messages:[{role:"user",content:prompt}]})});
+  var j=await r.json();if(!r.ok)throw new Error((j.error&&j.error.message)||("HTTP "+r.status));
+  return j.choices[0].message.content}
+ var gmodel=cfg.model||"gemini-2.0-flash";
+ var r2=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(gmodel)+":generateContent",
+  {method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":cfg.key},
+   body:JSON.stringify({contents:[{parts:[{text:prompt}]}]})});
+ var j2=await r2.json();if(!r2.ok)throw new Error((j2.error&&j2.error.message)||("HTTP "+r2.status));
+ return j2.candidates[0].content.parts.map(function(p){return p.text}).join("")}
+async function refineEstimateTicket(){var t=getTicket();if(!t)return;
+ if(!t.aiEstimate)t.aiEstimate=estimateRepair(t);
+ toast("AI 精修中（使用您的 Key）…");
+ try{var prompt="你是醫院工務維修估價助理。依下列工單，用繁體中文簡短回覆：建議品項與規格、材料費與工時是否合理、是否建議委商、安全事項。不要給確定報價，強調估算。\n"
+   +"工單："+t.code+" "+t.title+"，科室 "+t.dept+"，地點 "+t.location+"，設備 "+(t.equipment||"未填")
+   +"，故障類型 "+t.faultType+"，標籤 "+(t.tags||[]).join("、")+"，描述："+t.desc
+   +"\n目前試算：材料 "+money(t.aiEstimate.partsLow)+"～"+money(t.aiEstimate.partsHigh)
+   +"，工時 "+t.aiEstimate.hoursLow+"～"+t.aiEstimate.hoursHigh+" 小時，總價 "
+   +money(t.aiEstimate.totalLow)+"～"+money(t.aiEstimate.totalHigh)+"。";
+  var text=await aiCallText(prompt);
+  t.aiEstimate.aiNote=text.trim().slice(0,1500);
+  t.aiEstimate.source="免 Key 試算＋自備 Key AI 精修";
+  hist(t,"AI 估價精修（自備 Key）");audit("AI估價精修",t.code);saveDB();render();
+  toast("AI 精修完成（費用計入您的 Key 帳戶）")}
+ catch(e){toast("AI 精修失敗："+e.message)}}
 
 /* ---------- Init / PWA ---------- */
 document.addEventListener("keydown",function(e){if(e.key==="Escape"){var mr=document.getElementById("modal-root");
@@ -1292,8 +1878,8 @@ loadDB();
 try{var mf=document.createElement("link");mf.rel="manifest";
  mf.href=URL.createObjectURL(new Blob([JSON.stringify(manifestObj())],{type:"application/json"}));
  document.head.appendChild(mf)}catch(e){}
-if("serviceWorker" in navigator){try{navigator.serviceWorker.register("sw.js").catch(function(){})}catch(e){}}
-render();
+if("serviceWorker" in navigator){try{navigator.serviceWorker.register("sw.js?v=1.3.0").catch(function(){})}catch(e){}}
+render();startRealtimeSync();
 </script>
 </body>
 </html>
